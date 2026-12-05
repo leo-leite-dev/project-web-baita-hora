@@ -20,6 +20,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const supabaseDir = resolve(here, '..', '..')
@@ -63,7 +64,7 @@ function lineContext(sql, position) {
 async function main() {
   console.log('Agenda Flow — testes de integração do banco de dados (PostgreSQL real via PGlite)\n')
 
-  const db = await new PGlite()
+  const db = await new PGlite({ extensions: { btree_gist } })
 
   console.log('Bootstrap (emulação do ambiente Supabase)')
   try {
@@ -296,6 +297,177 @@ async function main() {
     return 1
   }
 
+  console.log('\nReaplicação da migration 00012 (agendamentos)')
+  const appointmentsMigration = migrationFiles.find((file) => file.startsWith('20250127000012'))
+  if (!appointmentsMigration) {
+    report('fail', 'migration 20250127000012_appointments.sql não encontrada')
+    return 1
+  }
+
+  const appointmentsSql = neutralizePgcryptoExtension(
+    readFileSync(join(migrationsDir, appointmentsMigration), 'utf8'),
+  )
+  const bookingCounters = `
+    (SELECT count(*) FROM public.clients) AS clients,
+    (SELECT count(*) FROM public.appointments) AS appointments
+  `
+  try {
+    const beforeBookingReapply = await db.query(`SELECT ${bookingCounters}`)
+    await db.exec(appointmentsSql)
+    const afterBookingReapply = await db.query(`SELECT ${bookingCounters}`)
+
+    if (
+      beforeBookingReapply.rows[0].clients !== afterBookingReapply.rows[0].clients ||
+      beforeBookingReapply.rows[0].appointments !== afterBookingReapply.rows[0].appointments
+    ) {
+      report('fail', 'reaplicação da 00012 alterou a quantidade de dados')
+      return 1
+    }
+
+    const bookingIntegrity = await db.query(`
+      SELECT
+        (SELECT count(*) FROM pg_constraint
+          WHERE conname = 'appointments_no_overlap'
+            AND contype = 'x') AS no_overlap,
+        (SELECT count(*) FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND tablename = 'clients'
+            AND indexname = 'uq_clients_establishment_phone'
+            AND indexdef ILIKE '%unique%') AS phone_unique,
+        (SELECT count(*) FROM pg_constraint c
+          JOIN pg_class t ON t.oid = c.conrelid
+          WHERE c.contype = 'f'
+            AND t.relname = 'appointments'
+            AND c.conname IN (
+              'appointments_client_establishment_fkey',
+              'appointments_service_establishment_fkey',
+              'appointments_professional_establishment_fkey'
+            )
+            AND c.confdeltype = 'r') AS restricts
+    `)
+    const booking = bookingIntegrity.rows[0]
+    if (booking.no_overlap !== 1 || booking.phone_unique !== 1 || booking.restricts !== 3) {
+      report('fail', 'reaplicação da 00012 não preservou exclusão temporal, telefone único e FKs RESTRICT')
+      return 1
+    }
+
+    report('ok', 'migration 00012 reaplicada sem falhas e sem perda de dados')
+  } catch (error) {
+    report('fail', `reaplicação da 00012: ${error.message}`)
+    console.log(lineContext(appointmentsSql, error.position))
+    return 1
+  }
+
+  console.log('\nReaplicacao da migration 00013 (habilitacao automatica e regularizacao)')
+  const autoProfessionalMigration = migrationFiles.find((file) => file.startsWith('20250127000013'))
+  if (!autoProfessionalMigration) {
+    report('fail', 'migration 20250127000013_auto_professional_on_acceptance.sql nao encontrada')
+    return 1
+  }
+
+  const autoProfessionalSql = neutralizePgcryptoExtension(
+    readFileSync(join(migrationsDir, autoProfessionalMigration), 'utf8'),
+  )
+  const professionalSnapshot = `
+    SELECT
+      (SELECT coalesce(jsonb_agg(to_jsonb(ep) ORDER BY ep.id), '[]'::jsonb)
+       FROM public.establishment_professionals ep) AS professionals,
+      (SELECT coalesce(jsonb_agg(to_jsonb(eps) ORDER BY eps.id), '[]'::jsonb)
+       FROM public.establishment_professional_services eps) AS professional_services
+  `
+
+  try {
+    const target = await db.query(`
+      SELECT ep.id, ep.member_id
+      FROM public.establishment_professionals ep
+      JOIN public.establishment_members em ON em.id = ep.member_id
+      WHERE em.role = 'professional'
+        AND em.is_active = true
+        AND ep.accepts_appointments = true
+        AND NOT EXISTS (
+          SELECT 1 FROM public.appointments a WHERE a.professional_id = ep.id
+        )
+      ORDER BY ep.id
+      LIMIT 1
+    `)
+    if (target.rows.length !== 1) {
+      report('fail', 'nao ha profissional ativo para validar a regularizacao da 00013')
+      return 1
+    }
+
+    const pauseTarget = await db.query(
+      `
+        SELECT id FROM public.establishment_professionals
+        WHERE id <> $1
+        ORDER BY id
+        LIMIT 1
+      `,
+      [target.rows[0].id],
+    )
+
+    await db.exec('BEGIN')
+    await db.query('DELETE FROM public.establishment_professionals WHERE id = $1', [
+      target.rows[0].id,
+    ])
+    if (pauseTarget.rows.length === 1) {
+      await db.query(
+        'UPDATE public.establishment_professionals SET accepts_appointments = false WHERE id = $1',
+        [pauseTarget.rows[0].id],
+      )
+    }
+
+    await db.exec(autoProfessionalSql)
+
+    const regularized = await db.query(
+      `
+        SELECT ep.id, ep.accepts_appointments,
+          (SELECT count(*) FROM public.establishment_professional_services eps
+           WHERE eps.professional_id = ep.id) AS services
+        FROM public.establishment_professionals ep
+        WHERE ep.member_id = $1
+      `,
+      [target.rows[0].member_id],
+    )
+    const paused = pauseTarget.rows.length === 1
+      ? await db.query(
+          'SELECT accepts_appointments FROM public.establishment_professionals WHERE id = $1',
+          [pauseTarget.rows[0].id],
+        )
+      : null
+
+    if (
+      regularized.rows.length !== 1 ||
+      regularized.rows[0].accepts_appointments !== true ||
+      regularized.rows[0].services !== 0
+    ) {
+      throw new Error('regularizacao nao criou o vinculo exatamente uma vez sem servicos')
+    }
+    if (paused && paused.rows[0].accepts_appointments !== false) {
+      throw new Error('regularizacao reativou uma habilitacao pausada')
+    }
+
+    await db.exec('ROLLBACK')
+
+    const beforeAutoReapply = await db.query(professionalSnapshot)
+    await db.exec(autoProfessionalSql)
+    const afterAutoReapply = await db.query(professionalSnapshot)
+
+    if (JSON.stringify(beforeAutoReapply.rows[0]) !== JSON.stringify(afterAutoReapply.rows[0])) {
+      report('fail', 'reaplicacao da 00013 alterou os dados em repouso')
+      return 1
+    }
+
+    report('ok', 'migration 00013 regulariza vinculo ausente e preserva pausa manual')
+    report('ok', 'migration 00013 reaplicada sem falhas e sem alterar os dados em repouso')
+  } catch (error) {
+    try {
+      await db.exec('ROLLBACK')
+    } catch {}
+    report('fail', `reaplicacao da 00013: ${error.message}`)
+    console.log(lineContext(autoProfessionalSql, error.position))
+    return 1
+  }
+
   console.log('\nReaplicação da migration 00009 (idempotência e preservação de dados)')
   const professionalsMigration = migrationFiles.find((file) => file.startsWith('20250127000009'))
   const beforeReapply = await db.query(`
@@ -420,7 +592,7 @@ async function runCustomUniquenessScenario(migrationFiles) {
   ]
 
   for (const variant of variants) {
-    const db = await new PGlite()
+    const db = await new PGlite({ extensions: { btree_gist } })
 
     try {
       await db.exec(readFileSync(bootstrapFile, 'utf8'))

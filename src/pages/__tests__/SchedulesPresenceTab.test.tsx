@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { SchedulesPresenceTab } from '../../components/team/SchedulesPresenceTab'
+import type { EstablishmentProfessional } from '../../lib/professionals'
 import type { TeamMember } from '../../lib/team'
 import type {
   AttendanceException,
@@ -29,6 +30,10 @@ const schedulesData = vi.hoisted(() => ({
   correctAttendanceRecord: vi.fn(),
 }))
 
+const availabilityData = vi.hoisted(() => ({
+  listInProgressProfessionalIds: vi.fn(),
+}))
+
 vi.mock('../../lib/schedules', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   listEstablishmentSchedules: schedulesData.listEstablishmentSchedules,
@@ -40,6 +45,11 @@ vi.mock('../../lib/schedules', async (importOriginal) => ({
   recordCheckOut: schedulesData.recordCheckOut,
   recordAttendanceException: schedulesData.recordAttendanceException,
   correctAttendanceRecord: schedulesData.correctAttendanceRecord,
+}))
+
+vi.mock('../../lib/availability', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listInProgressProfessionalIds: availabilityData.listInProgressProfessionalIds,
 }))
 
 vi.mock('../../lib/supabase', () => ({ supabase: {} }))
@@ -103,30 +113,56 @@ const exceptionFixture = (overrides: Partial<AttendanceException> = {}): Attenda
   ...overrides,
 })
 
+function professionalForMember(
+  member: TeamMember,
+  overrides: Partial<EstablishmentProfessional> = {},
+): EstablishmentProfessional {
+  return {
+    id: `pro-${member.id}`,
+    member_id: member.id,
+    user_id: member.user_id,
+    role: member.role,
+    is_active: member.is_active,
+    accepts_appointments: true,
+    created_at: '2026-02-01T10:00:00Z',
+    full_name: member.profile?.full_name ?? null,
+    avatar_url: member.profile?.avatar_url ?? null,
+    services: [
+      { id: 'svc-1', name: 'Corte', category: 'cabelo', is_active: true },
+    ],
+    ...overrides,
+  }
+}
+
 interface RenderOverrides {
   isOwner?: boolean
   members?: TeamMember[]
+  professionals?: EstablishmentProfessional[]
   currentUserId?: string | null
 }
 
 function renderTab(overrides: RenderOverrides = {}) {
+  const members =
+    overrides.members ??
+    [
+      memberFixture(),
+      memberFixture({
+        id: 'mem-prof',
+        user_id: 'user-20',
+        role: 'professional',
+        profile: { id: 'user-20', full_name: 'Carlos Silva', avatar_url: null, phone: null },
+      }),
+    ]
+  const professionals =
+    overrides.professionals ?? members.map((member) => professionalForMember(member))
+
   return render(
     <SchedulesPresenceTab
       establishmentId="est-1"
       establishmentName="Barber Alpha"
       isOwner={overrides.isOwner ?? true}
-      members={
-        overrides.members ??
-        [
-          memberFixture(),
-          memberFixture({
-            id: 'mem-prof',
-            user_id: 'user-20',
-            role: 'professional',
-            profile: { id: 'user-20', full_name: 'Carlos Silva', avatar_url: null, phone: null },
-          }),
-        ]
-      }
+      members={members}
+      professionals={professionals}
       currentUserId={overrides.currentUserId ?? 'user-10'}
     />,
   )
@@ -139,6 +175,7 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
     schedulesData.listAttendanceRecords.mockResolvedValue([])
     schedulesData.listAttendanceExceptions.mockResolvedValue([])
     schedulesData.fetchEstablishmentClock.mockResolvedValue(clockFixture())
+    availabilityData.listInProgressProfessionalIds.mockResolvedValue(new Set())
     schedulesData.saveMemberSchedule.mockResolvedValue(undefined)
     schedulesData.recordCheckIn.mockResolvedValue(recordFixture())
     schedulesData.recordCheckOut.mockResolvedValue(
@@ -166,7 +203,7 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
     expect(screen.getAllByText('Proprietário')).toHaveLength(1)
     expect(screen.getAllByText('Profissional')).toHaveLength(1)
     expect(screen.getAllByText(/Escala: Seg 09:00–18:00/)).toHaveLength(2)
-    expect(await screen.findAllByText('Aguardando registro de entrada').then((n) => n.length)).toBeGreaterThan(0)
+    expect(await screen.findAllByText('Disponível').then((n) => n.length)).toBeGreaterThan(0)
   })
 
   it('membro conclui check-in com horário do servidor e feedback real', async () => {
@@ -265,7 +302,7 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
       currentUserId: 'user-20',
     })
 
-    expect(await screen.findByText('Aguardando registro de entrada')).toBeInTheDocument()
+    expect(await screen.findByText('Disponível')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Registrar entrada' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Meu histórico' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Configurar escala/i })).not.toBeInTheDocument()
@@ -283,7 +320,53 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
 
     renderTab()
 
-    expect(await screen.findByText('Ausência registrada')).toBeInTheDocument()
+    expect(await screen.findByText('Ausente/Folga')).toBeInTheDocument()
+  })
+
+  it('distingue pausa manual de vínculo não habilitado', async () => {
+    const owner = memberFixture()
+    renderTab({
+      members: [owner],
+      professionals: [professionalForMember(owner, { accepts_appointments: false })],
+    })
+
+    expect(
+      await screen.findByText('Recebimento pausado manualmente'),
+    ).toBeInTheDocument()
+
+    cleanup()
+
+    renderTab({
+      members: [owner],
+      professionals: [],
+    })
+
+    expect(
+      await screen.findByText('Não habilitado como profissional'),
+    ).toBeInTheDocument()
+  })
+
+  it('mostra atendimento em andamento e fora do expediente sem bloquear a agenda futura', async () => {
+    schedulesData.listEstablishmentSchedules.mockResolvedValue([
+      scheduleFixture({ member_id: 'mem-owner', weekday: 1 }),
+      scheduleFixture({ member_id: 'mem-prof', weekday: 1 }),
+    ])
+    availabilityData.listInProgressProfessionalIds.mockResolvedValue(
+      new Set(['pro-mem-owner']),
+    )
+    renderTab()
+
+    expect((await screen.findAllByText('Em atendimento')).length).toBeGreaterThan(0)
+
+    cleanup()
+
+    schedulesData.fetchEstablishmentClock.mockResolvedValue(
+      clockFixture({ local_time: '20:00' }),
+    )
+    availabilityData.listInProgressProfessionalIds.mockResolvedValue(new Set())
+    renderTab()
+
+    expect((await screen.findAllByText('Fora do expediente')).length).toBeGreaterThan(0)
   })
 
   it('não exibe falta confirmada quando falta check-in da pessoa', async () => {
@@ -304,9 +387,9 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
       currentUserId: 'user-20',
     })
 
-    // Sem exceção registrada, a mensagem NÃO é "Ausência registrada".
-    expect(await screen.findByText('Aguardando registro de entrada')).toBeInTheDocument()
-    expect(screen.queryByText('Ausência registrada')).not.toBeInTheDocument()
+    // Sem exceção registrada, a pessoa está disponível e não há falta inventada.
+    expect(await screen.findByText('Disponível')).toBeInTheDocument()
+    expect(screen.queryByText('Ausente/Folga')).not.toBeInTheDocument()
   })
 
   it('exibe escala não configurada e permite configurar via modal', async () => {
@@ -395,7 +478,7 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
     renderTab({ members: [] })
 
     expect(await screen.findByText('Nenhum membro vinculado ainda.')).toBeInTheDocument()
-    expect(screen.queryByText('Ausência registrada')).not.toBeInTheDocument()
+    expect(screen.queryByText('Ausente/Folga')).not.toBeInTheDocument()
   })
 
   it('exibe erro com opção de tentar novamente', async () => {
@@ -415,7 +498,7 @@ describe('SchedulesPresenceTab (aba Escalas e Presença)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
 
-    expect(await screen.findAllByText('Aguardando registro de entrada').then((n) => n.length)).toBeGreaterThan(0)
+    expect(await screen.findAllByText('Disponível').then((n) => n.length)).toBeGreaterThan(0)
   })
 
   it('exibe o fuso horário do estabelecimento, não o do navegador', async () => {

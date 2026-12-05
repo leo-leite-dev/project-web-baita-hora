@@ -3,11 +3,12 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..', '..', '..')
 const supabaseDir = join(root, 'supabase')
-const db = await new PGlite()
+const db = await new PGlite({ extensions: { btree_gist } })
 
 const neutralize = (sql) =>
   sql.replace(/CREATE EXTENSION\s+(IF NOT EXISTS\s+)?["]?pgcrypto["]?[^;]*;/gi, '-- neutralizado')

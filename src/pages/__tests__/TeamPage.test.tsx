@@ -29,6 +29,10 @@ const servicesMock = vi.hoisted(() => ({
   listServices: vi.fn(),
 }))
 
+const availabilityMock = vi.hoisted(() => ({
+  useProfessionalAvailability: vi.fn(),
+}))
+
 vi.mock('../../lib/team', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   listTeamMembers: teamMock.listTeamMembers,
@@ -54,6 +58,10 @@ vi.mock('../../lib/services', () => ({
 }))
 
 vi.mock('../../lib/supabase', () => ({ supabase: {} }))
+
+vi.mock('../../hooks/useProfessionalAvailability', () => ({
+  useProfessionalAvailability: availabilityMock.useProfessionalAvailability,
+}))
 
 function establishmentFixture(overrides: Partial<UserEstablishment> = {}): UserEstablishment {
   return {
@@ -167,6 +175,34 @@ describe('TeamPage', () => {
     professionalMock.addProfessionalService.mockResolvedValue(undefined)
     professionalMock.removeProfessionalService.mockResolvedValue(undefined)
     servicesMock.listServices.mockResolvedValue([])
+    availabilityMock.useProfessionalAvailability.mockImplementation(
+      ({ professionals }: { professionals: EstablishmentProfessional[] }) => ({
+        statuses: new Map(
+          professionals.map((professional) => [
+            professional.id,
+            professional.accepts_appointments
+              ? {
+                  key: 'available',
+                  label: 'Disponível',
+                  active: true,
+                  schedule: null,
+                  exceptionType: null,
+                }
+              : {
+                  key: 'paused',
+                  label: 'Recebimento pausado manualmente',
+                  active: false,
+                  schedule: null,
+                  exceptionType: null,
+                },
+          ]),
+        ),
+        clock: null,
+        isLoading: false,
+        hasError: false,
+        reload: async () => {},
+      }),
+    )
   })
 
   it('lista os membros reais com cargo, situação e data de entrada', async () => {
@@ -367,8 +403,9 @@ describe('TeamPage', () => {
 
     expect(await screen.findByText('2 serviço(s) associado(s)')).toBeInTheDocument()
     expect(screen.getByText('0 serviço(s) associado(s)')).toBeInTheDocument()
-    expect(screen.getByText(/2 profissional\(is\) habilitado\(s\) • 1 sem serviços/)).toBeInTheDocument()
-    expect(screen.getAllByText('Recebe atendimentos').length).toBe(2)
+    expect(screen.getByText(/2 profissional\(is\) habilitado\(s\)/)).toBeInTheDocument()
+    expect(screen.getByText(/1 sem serviços ativos/)).toBeInTheDocument()
+    expect(screen.getAllByText('Disponível').length).toBe(2)
   })
 
   it('o botão para habilitar fica desabilitado sem membro selecionado e não habilita para não-proprietário', async () => {

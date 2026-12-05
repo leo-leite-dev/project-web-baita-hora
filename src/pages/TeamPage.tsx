@@ -9,6 +9,7 @@ import { ConfirmDialog } from '../components/services/ConfirmDialog'
 import { SparkIcon, TeamIcon } from '../components/dashboard/icons'
 import { useAuth } from '../hooks/useAuth'
 import { useActiveEstablishment } from '../hooks/useActiveEstablishment'
+import { useProfessionalAvailability } from '../hooks/useProfessionalAvailability'
 import {
   ASSIGNABLE_ROLES,
   INVITATION_STATUS_LABELS,
@@ -92,6 +93,12 @@ export function TeamPage() {
   const [feedback, setFeedback] = useState<string | null>(null)
   const [pageError, setPageError] = useState<string | null>(null)
 
+  const availability = useProfessionalAvailability({
+    establishmentId: establishment?.id ?? null,
+    professionals,
+    active: tab === 'profissionais',
+  })
+
   const loadTeam = useCallback(async () => {
     if (!establishment) return
 
@@ -146,9 +153,27 @@ export function TeamPage() {
   )
 
   const professionalsWithoutServices = useMemo(
-    () => professionals.filter((professional) => professional.services.length === 0).length,
+    () =>
+      professionals.filter(
+        (professional) => !professional.services.some((service) => service.is_active),
+      ).length,
     [professionals],
   )
+
+  const availabilitySummary = useMemo(() => {
+    let availableNow = 0
+    let inService = 0
+    let paused = 0
+
+    for (const professional of professionals) {
+      const status = availability.statuses.get(professional.id)
+      if (status?.key === 'available') availableNow += 1
+      if (status?.key === 'in_service') inService += 1
+      if (status?.key === 'paused') paused += 1
+    }
+
+    return { availableNow, inService, paused }
+  }, [availability.statuses, professionals])
 
   const filteredMembers = useMemo(() => {
     const term = searchTerm.trim().toLowerCase()
@@ -188,6 +213,7 @@ export function TeamPage() {
       setEnableMemberId('')
       setFeedback(`${member.profile?.full_name ?? 'Membro'} agora é profissional de atendimento.`)
       await loadTeam()
+      await availability.reload()
     } catch (error) {
       setPageError(
         error instanceof Error && error.message
@@ -212,6 +238,7 @@ export function TeamPage() {
           : `${professional.full_name ?? 'Profissional'} volta a receber atendimentos.`,
       )
       await loadTeam()
+      await availability.reload()
     } catch (error) {
       setPageError(
         error instanceof Error && error.message
@@ -489,8 +516,9 @@ export function TeamPage() {
               )}
 
               <p className="dash-toolbar__summary" aria-live="polite">
-                {professionals.length} profissional(is) habilitado(s) • {professionalsWithoutServices}
-                {' '}sem serviços
+                {professionals.length} profissional(is) habilitado(s) | {professionalsWithoutServices}
+                {' '}sem serviços ativos
+                {availability.hasError ? ' | disponibilidade indisponível agora' : ''}
               </p>
             </div>
 
@@ -511,7 +539,11 @@ export function TeamPage() {
               <p className="dash-list-head__summary">
                 {professionals.length === 0
                   ? 'Nenhum profissional habilitado ainda.'
-                  : `${professionals.filter((professional) => professional.accepts_appointments).length} habilitado(s) para atendimentos • ${professionals.filter((professional) => !professional.accepts_appointments).length} em pausa`}
+                  : `${availabilitySummary.availableNow} disponível(is) agora | ${availabilitySummary.inService} em atendimento | ${availabilitySummary.paused} com recebimento pausado manualmente`}
+              </p>
+              <p className="dash-card__subtitle">
+                A disponibilidade abaixo representa apenas o momento atual. Reservas futuras
+                continuam sujeitas à escala e aos serviços ativos de cada profissional.
               </p>
             </header>
 
@@ -543,6 +575,12 @@ export function TeamPage() {
               <ul className="service-list">
                 {professionals.map((professional) => {
                   const name = professional.full_name ?? 'Profissional'
+                  const availabilityStatus = availability.statuses.get(professional.id)
+                  const statusLabel =
+                    availability.isLoading && !availability.clock
+                      ? 'Atualizando disponibilidade...'
+                      : availabilityStatus?.label ?? 'Horário do servidor indisponível'
+                  const statusActive = availabilityStatus?.active ?? false
 
                   return (
                     <li className="service-item" key={professional.id}>
@@ -559,24 +597,24 @@ export function TeamPage() {
                           <span className="service-item__badge">
                             {TEAM_ROLE_LABELS[professional.role]}
                           </span>
-                          {!professional.is_active ? (
-                            <span className="service-item__status service-item__status--inactive">
-                              Vínculo inativo
-                            </span>
-                          ) : (
-                            <span
-                              className={`service-item__status ${
-                                professional.accepts_appointments
-                                  ? 'service-item__status--active'
-                                  : 'service-item__status--inactive'
-                              }`}
-                            >
-                              {professional.accepts_appointments ? 'Recebe atendimentos' : 'Em pausa'}
-                            </span>
-                          )}
+                          <span
+                            className={`service-item__status ${
+                              statusActive
+                                ? 'service-item__status--active'
+                                : 'service-item__status--inactive'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
                         </div>
 
                         <div className="service-item__meta">
+                          <span className="service-item__meta-item">
+                            Recebimento:{' '}
+                            {professional.accepts_appointments
+                              ? 'ativo'
+                              : 'pausado manualmente'}
+                          </span>
                           <span className="service-item__meta-item">
                             {professional.services.length} serviço(s) associado(s)
                           </span>
@@ -627,6 +665,7 @@ export function TeamPage() {
           establishmentName={establishment?.name ?? null}
           isOwner={isOwner}
           members={members}
+          professionals={professionals}
           currentUserId={user?.id ?? null}
         />
       ) : (

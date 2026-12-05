@@ -696,6 +696,33 @@ BEGIN
     WHERE establishment_id = v_est_a AND user_id = v_prof_a AND role = 'professional'
   ), 'Professional membership should be created by the invitation flow';
 
+  -- A aceitacao de um convite de profissional cria a habilitacao profissional
+  -- na mesma transacao. Os demais cargos NAO sao habilitados automaticamente.
+  ASSERT EXISTS (
+    SELECT 1
+    FROM public.establishment_professionals ep
+    JOIN public.establishment_members em ON em.id = ep.member_id
+    WHERE ep.establishment_id = v_est_a
+      AND em.user_id = v_prof_a
+      AND ep.accepts_appointments = true
+  ), 'Accepting a professional invitation must enable the professional automatically';
+
+  ASSERT NOT EXISTS (
+    SELECT 1
+    FROM public.establishment_professionals ep
+    JOIN public.establishment_members em ON em.id = ep.member_id
+    WHERE ep.establishment_id = v_est_a
+      AND em.user_id = v_manager_a
+  ), 'Accepting a manager invitation must NOT enable a professional automatically';
+
+  ASSERT NOT EXISTS (
+    SELECT 1
+    FROM public.establishment_professionals ep
+    JOIN public.establishment_members em ON em.id = ep.member_id
+    WHERE ep.establishment_id = v_est_a
+      AND em.user_id = v_owner_a
+  ), 'The owner membership must NOT be enabled as a professional automatically';
+
   -- Second tenant: owner B invites professional B.
   PERFORM set_config('request.jwt.claim.sub', v_owner_b::text, true);
   PERFORM set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-4444-444444444444","role":"authenticated","aud":"authenticated","email":"owner-b@agenda.flow.test"}', true);
@@ -1428,6 +1455,13 @@ BEGIN
     -- expected
   END;
 
+  ASSERT (
+    SELECT count(*)
+    FROM public.establishment_professionals ep
+    JOIN public.establishment_members em ON em.id = ep.member_id
+    WHERE ep.establishment_id = v_est_a AND em.user_id = v_legacy_user
+  ) = 1, 'A repeated acceptance must NOT duplicate the professional record';
+
   -- Test 41: an invitation of A cannot be accepted by a different identity.
   -- O contato convidado ainda NÃO é membro de A (pertence a outro
   -- estabelecimento), de modo que a recusa venha da verificação de identidade
@@ -2133,6 +2167,7 @@ BEGIN
   ASSERT (
     SELECT count(*) FROM public.establishment_professionals
     WHERE establishment_id = v_est_a
+      AND member_id IN (v_member_owner, v_member_prof_a, v_member_manager)
   ) = 3, 'Three members must be enabled as professionals';
 
   ASSERT (
@@ -2611,7 +2646,7 @@ BEGIN
   ASSERT (
     SELECT count(*) FROM public.establishment_professionals
     WHERE establishment_id = v_est_b
-  ) = 1, 'Establishment B must have its own enabled professional';
+  ) = 2, 'Establishment B must contain the automatically enabled and manually enabled professionals';
 
   PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
   PERFORM set_config('request.jwt.claims', '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
@@ -2619,7 +2654,7 @@ BEGIN
   ASSERT (
     SELECT count(*) FROM public.establishment_professionals
     WHERE establishment_id = v_est_a
-  ) = 3, 'The member must read the professionals of the own establishment';
+  ) = 5, 'The member must read the professionals of the own establishment';
 
   ASSERT NOT EXISTS (
     SELECT 1 FROM public.establishment_professionals
@@ -3437,6 +3472,890 @@ BEGIN
   RAISE NOTICE 'Schedule and presence assertions passed.';
 END $$;
 
+--------------------------------------------------------------------------------
+-- 4.3 Agendamentos: clientes, disponibilidade e proteção contra sobreposição
+--
+-- A disponibilidade deriva da escala e das exceções (etapa 8), nunca do
+-- check-in. O banco recusa sobreposição para o mesmo profissional e o
+-- cancelamento preserva o histórico, liberando o horário.
+--------------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_owner_a uuid := '11111111-1111-1111-1111-111111111111';
+  v_owner_b uuid := '44444444-4444-4444-4444-444444444444';
+  v_prof_a uuid := '22222222-2222-2222-2222-222222222222';
+  v_prof_b uuid := '55555555-5555-5555-5555-555555555555';
+  v_manager_a uuid := '33333333-3333-3333-3333-333333333333';
+  v_est_a uuid;
+  v_est_b uuid;
+  v_member_prof uuid;
+  v_member_prof_b uuid;
+  v_member_manager uuid;
+  v_professional_a uuid;
+  v_professional_b uuid;
+  v_service_a uuid;
+  v_service_b uuid;
+  v_client_a public.clients%ROWTYPE;
+  v_client_b public.clients%ROWTYPE;
+  v_client_extra public.clients%ROWTYPE;
+  v_client_intl public.clients%ROWTYPE;
+  v_appointment_a public.appointments%ROWTYPE;
+  v_appointment_b public.appointments%ROWTYPE;
+  v_appointment_c public.appointments%ROWTYPE;
+  v_appointment_d public.appointments%ROWTYPE;
+  v_slot timestamp with time zone := '2030-01-07 09:00:00-03'::timestamptz;
+BEGIN
+  SELECT id INTO v_est_a FROM public.establishments WHERE slug = 'barbearia-alpha';
+  SELECT id INTO v_est_b FROM public.establishments WHERE slug = 'salao-beta';
+
+  SELECT id INTO v_member_prof FROM public.establishment_members
+  WHERE establishment_id = v_est_a AND user_id = v_prof_a;
+  SELECT id INTO v_member_prof_b FROM public.establishment_members
+  WHERE establishment_id = v_est_b AND user_id = v_prof_b;
+  SELECT id INTO v_member_manager FROM public.establishment_members
+  WHERE establishment_id = v_est_a AND user_id = v_manager_a;
+
+  --------------------------------------------------------------------------
+  -- Contexto: dono de A.
+  --------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+
+  -- Garante a habilitação e a associação de serviço usadas nos cenários.
+  PERFORM public.set_establishment_professional(v_member_prof, true);
+  PERFORM public.set_establishment_schedule(v_member_prof, '[
+    {"weekday":0,"is_day_off":true},
+    {"weekday":1,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":2,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":3,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":4,"is_day_off":true},
+    {"weekday":5,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":6,"start_time":"22:00","end_time":"02:00"}
+  ]'::jsonb);
+
+  SELECT id INTO v_professional_a FROM public.establishment_professionals
+  WHERE establishment_id = v_est_a AND member_id = v_member_prof;
+
+  v_service_a := public.create_establishment_service(
+    p_establishment_id => v_est_a,
+    p_name => 'Servico Agendamento 30min',
+    p_category => 'cabelo',
+    p_duration_minutes => 30,
+    p_price_cents => 4000,
+    p_is_active => true
+  );
+  ASSERT v_service_a IS NOT NULL, 'The dedicated booking service must be created';
+
+  PERFORM public.add_establishment_professional_service(v_professional_a, v_service_a);
+
+  --------------------------------------------------------------------------
+  -- Test 64: cliente criado com telefone canonico E.164 (DDI explicito);
+  -- duplicidade no mesmo estabelecimento e recusada mesmo com formatacao
+  -- diferente ou com o DDI digitado sem "+".
+  --------------------------------------------------------------------------
+  v_client_a := public.create_client(
+    p_establishment_id => v_est_a,
+    p_full_name => 'Cliente Teste Agenda',
+    p_phone => '(11) 99999-0001',
+    p_whatsapp => true,
+    p_notes => 'Cliente dos cenarios de agendamento'
+  );
+
+  ASSERT v_client_a.phone_normalized = '5511999990001',
+    'Brazilian national phone must receive the explicit 55 DDI';
+  ASSERT v_client_a.whatsapp = true, 'WhatsApp flag must be persisted';
+
+  BEGIN
+    PERFORM public.create_client(v_est_a, 'Cliente Duplicado', '+55 (11) 99999-0001', false, NULL);
+    RAISE EXCEPTION 'Duplicated phone must be refused within the same tenant';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Ja existe um cliente com este telefone%' THEN
+      RAISE EXCEPTION 'Unexpected duplicated-phone error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.create_client(v_est_a, 'Cliente Duplicado DDI', '5511999990001', false, NULL);
+    RAISE EXCEPTION 'The same canonical phone without + must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Ja existe um cliente com este telefone%' THEN
+      RAISE EXCEPTION 'Unexpected duplicated-phone error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.create_client(v_est_a, 'Cliente Invalido', '123', false, NULL);
+    RAISE EXCEPTION 'Invalid phone must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Telefone invalido%' THEN
+      RAISE EXCEPTION 'Unexpected invalid-phone error: %', SQLERRM;
+    END IF;
+  END;
+
+  v_client_extra := public.create_client(
+    v_est_a, 'Cliente Sem Agenda', '(11) 98888-0002', false, NULL
+  );
+
+  --------------------------------------------------------------------------
+  -- Test 65: o mesmo telefone pode existir em OUTRO estabelecimento.
+  --------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', v_owner_b::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"44444444-4444-4444-4444-444444444444","role":"authenticated","aud":"authenticated","email":"owner-b@agenda.flow.test"}', true);
+
+  v_client_b := public.create_client(
+    v_est_b, 'Cliente Beta', '(11) 99999-0001', true, NULL
+  );
+  ASSERT v_client_b.phone_normalized = '5511999990001',
+    'The same canonical phone may exist in another establishment';
+
+  -- DDI estrangeiro explicito e preservado; sem "+" ele nao seria inferido.
+  v_client_intl := public.create_client(
+    v_est_b, 'Cliente Lisboa', '+351 912 345 678', false, NULL
+  );
+  ASSERT v_client_intl.phone_normalized = '351912345678',
+    'Explicit foreign DDI must be preserved without the 55 prefix';
+
+  BEGIN
+    PERFORM public.create_client(v_est_b, 'Cliente Lisboa 2', '+351 91 234 5678', false, NULL);
+    RAISE EXCEPTION 'Foreign canonical duplicates must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Ja existe um cliente com este telefone%' THEN
+      RAISE EXCEPTION 'Unexpected foreign-phone duplicate error: %', SQLERRM;
+    END IF;
+  END;
+
+  SELECT id INTO v_professional_b FROM public.establishment_professionals
+  WHERE establishment_id = v_est_b AND member_id = v_member_prof_b;
+
+  IF v_professional_b IS NULL THEN
+    PERFORM public.set_establishment_professional(v_member_prof_b, true);
+    SELECT id INTO v_professional_b FROM public.establishment_professionals
+    WHERE establishment_id = v_est_b AND member_id = v_member_prof_b;
+  END IF;
+
+  SELECT id INTO v_service_b FROM public.establishment_services
+  WHERE establishment_id = v_est_b AND is_active = true
+  ORDER BY name LIMIT 1;
+
+  BEGIN
+    PERFORM public.list_booking_services(v_est_a);
+    RAISE EXCEPTION 'Owner of B must not list services of A';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para consultar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected cross-tenant services error: %', SQLERRM;
+    END IF;
+  END;
+
+  --------------------------------------------------------------------------
+  -- Volta ao dono de A.
+  --------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+
+  --------------------------------------------------------------------------
+  -- Test 66: catálogo de serviços e profissionais habilitados.
+  --------------------------------------------------------------------------
+  ASSERT EXISTS (
+    SELECT 1 FROM public.list_booking_services(v_est_a) WHERE id = v_service_a
+  ), 'Associated active service must be bookable';
+
+  ASSERT EXISTS (
+    SELECT 1 FROM public.list_service_professionals(v_est_a, v_service_a)
+    WHERE professional_id = v_professional_a
+  ), 'The enabled professional must be listed for the service';
+
+  --------------------------------------------------------------------------
+  -- Test 67: grade de horários respeita escala, intervalo e dia de folga.
+  -- Segunda-feira 2030-01-07: 09:00-18:00 com intervalo 12:00-13:00.
+  -- Serviço de 30 min em passos de 15 min: 11 antes + 19 depois = 30.
+  --------------------------------------------------------------------------
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  )) = 30, 'Monday must expose 30 slots around the lunch break';
+
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  ) WHERE starts_at = v_slot), 'The first slot must be 09:00 local time';
+
+  ASSERT NOT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-07 11:45:00-03'::timestamptz),
+    'A slot overlapping the lunch break must not be offered';
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  )) = 0, 'A day off without a previous overnight shift must have no slots';
+
+  ASSERT EXISTS (
+    SELECT 1 FROM public.list_available_professionals(
+      v_est_a, v_service_a, v_slot
+    ) WHERE professional_id = v_professional_a
+  ), 'The professional must be available at the requested time';
+
+  --------------------------------------------------------------------------
+  -- Test 68: turno noturno (sabado 22:00 -> domingo 02:00). A data consultada
+  -- representa a data local do INICIO do horario: sabado oferece ate 23:30 e
+  -- domingo recebe os horarios 00:00-01:30 vindos do turno da vespera.
+  --------------------------------------------------------------------------
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-05', v_professional_a, 15
+  )) = 8, 'Saturday must expose only starts before local midnight';
+
+  ASSERT NOT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-05', v_professional_a, 15
+  ) WHERE (starts_at AT TIME ZONE 'America/Sao_Paulo')::date <> DATE '2030-01-05'),
+    'Saturday must not offer slots starting on the next local date';
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-06', v_professional_a, 15
+  )) = 7, 'Sunday must receive the 00:00-01:30 slots from Saturday shift';
+
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-06', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-06 01:30:00-03'::timestamptz),
+    'Overnight slots must be listed under their local start date';
+
+  --------------------------------------------------------------------------
+  -- Test 69: ausência bloqueia o dia inteiro; pausa do profissional também.
+  --------------------------------------------------------------------------
+  PERFORM public.record_attendance_exception(
+    v_member_prof, 'absence', DATE '2030-01-08', DATE '2030-01-08', 'Teste agendamento'
+  );
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-08', v_professional_a, 15
+  )) = 0, 'A blocking exception must remove all slots of the day';
+
+  PERFORM public.set_establishment_professional(v_member_prof, false);
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', NULL, 15
+  )) = 0, 'A paused professional must not be offered';
+
+  PERFORM public.set_establishment_professional(v_member_prof, true);
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', NULL, 15
+  )) > 0, 'Re-enabling the professional restores availability';
+
+  --------------------------------------------------------------------------
+  -- Test 70: criação transacional grava snapshots e recusa sobreposição.
+  --------------------------------------------------------------------------
+  v_appointment_a := public.create_appointment(
+    v_est_a, v_client_a.id, v_service_a, v_professional_a, v_slot, 'panel', 'Primeiro'
+  );
+
+  ASSERT v_appointment_a.status = 'confirmed', 'A panel booking starts confirmed';
+  ASSERT v_appointment_a.ends_at = '2030-01-07 09:30:00-03'::timestamptz,
+    'The end must be computed from the service duration';
+  ASSERT v_appointment_a.service_name = 'Servico Agendamento 30min',
+    'The service name snapshot must be stored';
+  ASSERT v_appointment_a.duration_minutes = 30 AND v_appointment_a.price_cents = 4000,
+    'The duration and price snapshots must be stored';
+
+  ASSERT NOT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-07 09:15:00-03'::timestamptz),
+    'Slots overlapping an active appointment must be hidden';
+
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_a.id, v_service_a, v_professional_a,
+      '2030-01-07 09:15:00-03'::timestamptz, 'panel', NULL
+    );
+    RAISE EXCEPTION 'An overlapping booking must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Horario indisponivel para o profissional selecionado%' THEN
+      RAISE EXCEPTION 'Unexpected overlapping error: %', SQLERRM;
+    END IF;
+  END;
+
+  -- Agendamento adjacente (09:30) é permitido e preserva 09:00-09:30.
+  v_appointment_b := public.create_appointment(
+    v_est_a, v_client_a.id, v_service_a, v_professional_a,
+    '2030-01-07 09:30:00-03'::timestamptz, 'panel', NULL
+  );
+
+  -- Reagendamento libera o horário anterior.
+  v_appointment_b := public.reschedule_appointment(
+    v_appointment_b.id, '2030-01-07 10:00:00-03'::timestamptz, NULL
+  );
+  ASSERT v_appointment_b.starts_at = '2030-01-07 10:00:00-03'::timestamptz,
+    'Rescheduling must persist the new start';
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-07 09:30:00-03'::timestamptz),
+    'The previous slot must be free after rescheduling';
+
+  -- Cancelamento preserva o histórico e libera o horário.
+  v_appointment_b := public.cancel_appointment(v_appointment_b.id, 'Cliente desmarcou');
+  ASSERT v_appointment_b.status = 'cancelled' AND v_appointment_b.cancelled_at IS NOT NULL,
+    'Cancellation must preserve an auditable record';
+  ASSERT v_appointment_b.cancellation_reason = 'Cliente desmarcou',
+    'Cancellation reason must be stored';
+
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-07 10:00:00-03'::timestamptz),
+    'A cancelled booking must free its slot';
+
+  v_appointment_c := public.create_appointment(
+    v_est_a, v_client_a.id, v_service_a, v_professional_a,
+    '2030-01-07 10:00:00-03'::timestamptz, 'panel', NULL
+  );
+
+  --------------------------------------------------------------------------
+  -- Test 71: o banco recusa sobreposição mesmo em escrita direta (dono).
+  --------------------------------------------------------------------------
+  BEGIN
+    INSERT INTO public.appointments (
+      establishment_id, client_id, service_id, professional_id,
+      starts_at, ends_at, status, origin, service_name,
+      duration_minutes, price_cents
+    ) VALUES (
+      v_est_a, v_client_a.id, v_service_a, v_professional_a,
+      '2030-01-07 09:15:00-03'::timestamptz,
+      '2030-01-07 09:45:00-03'::timestamptz,
+      'confirmed', 'panel', 'Servico Agendamento 30min', 30, 4000
+    );
+    RAISE EXCEPTION 'The exclusion constraint must refuse overlapping rows';
+  EXCEPTION WHEN exclusion_violation THEN
+    NULL;
+  END;
+
+  ASSERT (SELECT count(*) FROM public.appointments
+    WHERE establishment_id = v_est_a) = 3,
+    'The excluded insert must not persist any row';
+
+  --------------------------------------------------------------------------
+  -- Test 72: snapshots não mudam quando o serviço é atualizado depois.
+  --------------------------------------------------------------------------
+  PERFORM public.update_establishment_service(
+    p_service_id => v_service_a,
+    p_name => 'Servico Agendamento 30min',
+    p_duration_minutes => 30,
+    p_price_cents => 5000
+  );
+
+  v_appointment_d := public.create_appointment(
+    v_est_a, v_client_a.id, v_service_a, v_professional_a,
+    '2030-01-07 11:00:00-03'::timestamptz, 'panel', NULL
+  );
+
+  ASSERT (SELECT price_cents FROM public.appointments WHERE id = v_appointment_a.id) = 4000,
+    'A past booking must keep its original price snapshot';
+  ASSERT v_appointment_d.price_cents = 5000,
+    'A new booking must use the current price';
+
+  PERFORM public.update_establishment_service(
+    p_service_id => v_service_a,
+    p_name => 'Servico Agendamento 30min',
+    p_duration_minutes => 30,
+    p_price_cents => 4000
+  );
+
+  --------------------------------------------------------------------------
+  -- Test 73: listagem administrativa e isolamento entre tenants.
+  --------------------------------------------------------------------------
+  ASSERT (SELECT count(*) FROM public.list_appointments(v_est_a)) = 4,
+    'The manager must list all bookings, including cancelled history';
+  ASSERT EXISTS (
+    SELECT 1 FROM public.list_appointments(v_est_a) WHERE id = v_appointment_a.id
+      AND client_name = 'Cliente Teste Agenda'
+      AND professional_name = 'Professional A'
+  ), 'The list must resolve client and professional names';
+
+  --------------------------------------------------------------------------
+  -- Test 74: falhas cross-tenant na criação.
+  --------------------------------------------------------------------------
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_b.id, v_service_a, v_professional_a,
+      '2030-01-07 14:00:00-03'::timestamptz, 'panel', NULL
+    );
+    RAISE EXCEPTION 'A client of another tenant must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Cliente nao encontrado neste estabelecimento%' THEN
+      RAISE EXCEPTION 'Unexpected cross-tenant client error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_a.id, v_service_b, v_professional_a,
+      '2030-01-07 14:00:00-03'::timestamptz, 'panel', NULL
+    );
+    RAISE EXCEPTION 'A service of another tenant must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Servico indisponivel para este estabelecimento%' THEN
+      RAISE EXCEPTION 'Unexpected cross-tenant service error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_a.id, v_service_a, v_professional_b,
+      '2030-01-07 14:00:00-03'::timestamptz, 'panel', NULL
+    );
+    RAISE EXCEPTION 'A professional of another tenant must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Profissional indisponivel para este servico%' THEN
+      RAISE EXCEPTION 'Unexpected cross-tenant professional error: %', SQLERRM;
+    END IF;
+  END;
+
+  --------------------------------------------------------------------------
+  -- Test 75: RLS de clientes/agendamentos (papel authenticated).
+  --------------------------------------------------------------------------
+  PERFORM set_config('role', 'authenticated', true);
+
+  -- Profissional enxerga apenas os próprios agendamentos e clientes ligados.
+  PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
+
+  ASSERT (SELECT count(*) FROM public.appointments WHERE establishment_id = v_est_a) = 4,
+    'The professional must see the own bookings';
+  ASSERT (SELECT count(*) FROM public.clients WHERE establishment_id = v_est_a) = 1,
+    'The professional must see only clients linked to the own bookings';
+
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_a.id, v_service_a, v_professional_a,
+      '2030-01-07 15:00:00-03'::timestamptz, 'panel', NULL
+    );
+    RAISE EXCEPTION 'A professional must not create bookings';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para gerenciar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected professional booking permission error: %', SQLERRM;
+    END IF;
+  END;
+
+  -- Gerente vê todos os agendamentos e clientes do tenant.
+  PERFORM set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated","aud":"authenticated","email":"manager-a@agenda.flow.test"}', true);
+
+  ASSERT (SELECT count(*) FROM public.appointments WHERE establishment_id = v_est_a) = 4,
+    'The manager must see every booking of the tenant';
+  ASSERT (SELECT count(*) FROM public.clients WHERE establishment_id = v_est_a) = 2,
+    'The manager must see every client of the tenant';
+
+  -- Profissional de B não vê nada de A.
+  PERFORM set_config('request.jwt.claim.sub', v_prof_b::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"55555555-5555-5555-5555-555555555555","role":"authenticated","aud":"authenticated","email":"prof-b@agenda.flow.test"}', true);
+
+  ASSERT (SELECT count(*) FROM public.appointments WHERE establishment_id = v_est_a) = 0,
+    'Bookings of tenant A must be invisible to a professional of tenant B';
+  ASSERT (SELECT count(*) FROM public.clients WHERE establishment_id = v_est_a) = 0,
+    'Clients of tenant A must be invisible to a professional of tenant B';
+
+  -- Escrita direta é negada ao papel authenticated.
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+
+  BEGIN
+    INSERT INTO public.appointments (
+      establishment_id, client_id, service_id, professional_id,
+      starts_at, ends_at, status, origin, service_name,
+      duration_minutes, price_cents
+    ) VALUES (
+      v_est_a, v_client_a.id, v_service_a, v_professional_a,
+      '2030-01-07 15:00:00-03'::timestamptz,
+      '2030-01-07 15:30:00-03'::timestamptz,
+      'confirmed', 'panel', 'Servico Agendamento 30min', 30, 4000
+    );
+    RAISE EXCEPTION 'Authenticated must not insert bookings directly';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  PERFORM set_config('role', 'none', true);
+
+  --------------------------------------------------------------------------
+  -- Test 76: privilégios das RPCs e tabelas.
+  --------------------------------------------------------------------------
+  ASSERT NOT has_function_privilege(
+    'anon',
+    'public.create_appointment(uuid, uuid, uuid, uuid, timestamp with time zone, text, text)',
+    'EXECUTE'
+  ), 'anon must NOT execute create_appointment';
+  ASSERT has_function_privilege(
+    'authenticated',
+    'public.create_appointment(uuid, uuid, uuid, uuid, timestamp with time zone, text, text)',
+    'EXECUTE'
+  ), 'authenticated must execute create_appointment';
+  ASSERT NOT has_table_privilege('authenticated', 'public.appointments', 'INSERT'),
+    'authenticated must NOT insert appointments directly';
+  ASSERT NOT has_table_privilege('anon', 'public.clients', 'SELECT'),
+    'anon must NOT read clients';
+
+  --------------------------------------------------------------------------
+  -- Test 77: horarios passados nao podem ser reservados, reagendados nem
+  -- anunciados como disponiveis. O historico existente nao e reescrito.
+  --------------------------------------------------------------------------
+  PERFORM set_config('role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+
+  BEGIN
+    PERFORM public.create_appointment(
+      v_est_a, v_client_a.id, v_service_a, v_professional_a,
+      now() - interval '1 hour', 'panel', NULL
+    );
+    RAISE EXCEPTION 'A past booking must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Horario do agendamento ja passou%' THEN
+      RAISE EXCEPTION 'Unexpected past-booking error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.reschedule_appointment(
+      v_appointment_a.id, now() - interval '1 hour', NULL
+    );
+    RAISE EXCEPTION 'Rescheduling into the past must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Horario do agendamento ja passou%' THEN
+      RAISE EXCEPTION 'Unexpected past-reschedule error: %', SQLERRM;
+    END IF;
+  END;
+
+  ASSERT (SELECT starts_at FROM public.appointments WHERE id = v_appointment_a.id)
+    = '2030-01-07 09:00:00-03'::timestamptz,
+    'A refused reschedule must not rewrite the historical appointment';
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2020-01-06', v_professional_a, 15
+  )) = 0, 'A past date must not expose slots';
+
+  ASSERT NOT EXISTS (
+    SELECT 1 FROM public.list_available_professionals(
+      v_est_a, v_service_a, now() - interval '1 hour'
+    )
+  ), 'A past timestamp must not expose available professionals';
+
+  --------------------------------------------------------------------------
+  -- Test 78: turno 22:00-06:00 com intervalo 02:00-03:00. Os horarios de
+  -- quinta-feira vem do turno iniciado na quarta e respeitam o intervalo.
+  --------------------------------------------------------------------------
+  PERFORM public.set_establishment_schedule(v_member_prof, '[
+    {"weekday":0,"is_day_off":true},
+    {"weekday":1,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":2,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":3,"start_time":"22:00","end_time":"06:00","break_start":"02:00","break_end":"03:00"},
+    {"weekday":4,"is_day_off":true},
+    {"weekday":5,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":6,"start_time":"22:00","end_time":"02:00"}
+  ]'::jsonb);
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  )) = 18, 'Thursday must receive 18 slots from the Wednesday overnight shift';
+
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-10 00:00:00-03'::timestamptz),
+    'The overnight window must start at local midnight for the requested date';
+
+  ASSERT NOT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-10 02:00:00-03'::timestamptz),
+    'A slot inside the overnight break must not be offered';
+
+  ASSERT EXISTS (SELECT 1 FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  ) WHERE starts_at = '2030-01-10 03:00:00-03'::timestamptz),
+    'Slots after the overnight break must be offered';
+
+  -- Ausencia na data local bloqueia tambem a continuacao do turno da vespera.
+  PERFORM public.record_attendance_exception(
+    v_member_prof, 'absence', DATE '2030-01-13', DATE '2030-01-13', 'Ausencia noturna'
+  );
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-13', v_professional_a, 15
+  )) = 0, 'A local-date absence must block slots inherited from the previous shift';
+
+  --------------------------------------------------------------------------
+  -- Test 79: janelas sobrepostas nao podem duplicar horarios na listagem.
+  -- Quinta 00:00-06:00 sobrepoe a parte final da quarta 22:00-06:00.
+  --------------------------------------------------------------------------
+  PERFORM public.set_establishment_schedule(v_member_prof, '[
+    {"weekday":0,"is_day_off":true},
+    {"weekday":1,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":2,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":3,"start_time":"22:00","end_time":"06:00","break_start":"02:00","break_end":"03:00"},
+    {"weekday":4,"start_time":"00:00","end_time":"06:00","break_start":"02:00","break_end":"03:00"},
+    {"weekday":5,"start_time":"09:00","end_time":"18:00","break_start":"12:00","break_end":"13:00"},
+    {"weekday":6,"start_time":"22:00","end_time":"02:00"}
+  ]'::jsonb);
+
+  ASSERT (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  )) = 18, 'Overlapping windows must be deduplicated by start instant';
+
+  ASSERT (SELECT count(DISTINCT starts_at) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  )) = (SELECT count(*) FROM public.list_available_slots(
+    v_est_a, v_service_a, DATE '2030-01-10', v_professional_a, 15
+  )), 'The slot listing must not repeat the same start instant';
+
+  --------------------------------------------------------------------------
+  -- Test 80: a matriz de permissoes (member_permissions) define o acesso.
+  -- Profissional sem appointments.write nao gerencia; sem read nao consulta.
+  --------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
+
+  BEGIN
+    PERFORM public.cancel_appointment(v_appointment_c.id, 'Sem permissao');
+    RAISE EXCEPTION 'A read-only professional must not cancel bookings';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para gerenciar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected read-only cancel error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.create_client(v_est_a, 'Cliente Sem Permissao', '(11) 97777-0003', false, NULL);
+    RAISE EXCEPTION 'A professional without clients.write must not create clients';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para gerenciar clientes%' THEN
+      RAISE EXCEPTION 'Unexpected client permission error: %', SQLERRM;
+    END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.set_establishment_member_permissions(v_member_prof, ARRAY[]::text[]);
+
+  PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
+
+  ASSERT (SELECT count(*) FROM public.appointments WHERE establishment_id = v_est_a) = 0,
+    'Without appointments.read the professional must not read bookings';
+  ASSERT (SELECT count(*) FROM public.clients WHERE establishment_id = v_est_a) = 0,
+    'Without clients.read the professional must not read clients';
+
+  BEGIN
+    PERFORM public.list_appointments(v_est_a);
+    RAISE EXCEPTION 'Without appointments.read the listing must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para consultar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected revoked-read error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.list_available_slots(
+      v_est_a, v_service_a, DATE '2030-01-07', v_professional_a, 15
+    );
+    RAISE EXCEPTION 'Without appointments.read availability must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para consultar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected revoked-read slots error: %', SQLERRM;
+    END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.set_establishment_member_permissions(
+    v_member_prof, ARRAY['appointments.read', 'clients.read']
+  );
+
+  PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
+
+  ASSERT (SELECT count(*) FROM public.list_appointments(v_est_a)) = 4,
+    'Restored appointments.read must allow the professional listing again';
+  ASSERT (SELECT count(*) FROM public.appointments WHERE establishment_id = v_est_a) = 4,
+    'Restored appointments.read must allow RLS reads again';
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.set_establishment_member_permissions(
+    v_member_prof,
+    ARRAY['appointments.read', 'appointments.write', 'clients.read', 'clients.write']
+  );
+
+  PERFORM set_config('request.jwt.claim.sub', v_prof_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"22222222-2222-2222-2222-222222222222","role":"authenticated","aud":"authenticated","email":"prof-a@agenda.flow.test"}', true);
+
+  v_appointment_c := public.reschedule_appointment(
+    v_appointment_c.id, '2030-01-07 14:00:00-03'::timestamptz, NULL
+  );
+  ASSERT v_appointment_c.starts_at = '2030-01-07 14:00:00-03'::timestamptz,
+    'Granted appointments.write must allow rescheduling';
+
+  v_client_extra := public.create_client(
+    v_est_a, 'Cliente Com Permissao', '(11) 97777-0004', false, NULL
+  );
+  ASSERT v_client_extra.phone_normalized = '5511977770004',
+    'Granted clients.write must allow client creation';
+
+  v_client_extra := public.update_client(
+    v_client_extra.id, 'Cliente Com Permissao Editado', '(11) 96666-0005', false, NULL
+  );
+  ASSERT v_client_extra.phone_normalized = '5511966660005',
+    'Granted clients.write must allow client editing';
+
+  --------------------------------------------------------------------------
+  -- Test 81: transicoes concorrentes sao serializadas pelo FOR UPDATE.
+  -- O PGlite usa uma unica conexao e nao executa duas transacoes realmente
+  -- simultaneas; os cenarios abaixo validam as mesmas guardas de estado que
+  -- o bloqueio de linha aplica quando as transacoes chegam em sequencia.
+  --------------------------------------------------------------------------
+  v_appointment_c := public.cancel_appointment(v_appointment_c.id, 'Cancelado no teste');
+  ASSERT v_appointment_c.status = 'cancelled',
+    'The first active cancellation must succeed';
+
+  BEGIN
+    PERFORM public.cancel_appointment(v_appointment_c.id, 'Duplicado');
+    RAISE EXCEPTION 'A second cancellation must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Somente agendamentos ativos podem ser cancelados%' THEN
+      RAISE EXCEPTION 'Unexpected double-cancel error: %', SQLERRM;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.reschedule_appointment(
+      v_appointment_c.id, '2030-01-07 15:00:00-03'::timestamptz, NULL
+    );
+    RAISE EXCEPTION 'Rescheduling a cancelled booking must be refused';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Somente agendamentos ativos podem ser reagendados%' THEN
+      RAISE EXCEPTION 'Unexpected cancelled-reschedule error: %', SQLERRM;
+    END IF;
+  END;
+
+  --------------------------------------------------------------------------
+  -- Test 82: recepcionista nao herda administracao; a frente de loja le todo
+  -- o tenant quando recebe appointments.read, mas so gerencia com write.
+  --------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.update_establishment_member_role(v_member_manager, 'receptionist');
+
+  PERFORM set_config('request.jwt.claim.sub', v_manager_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated","aud":"authenticated","email":"manager-a@agenda.flow.test"}', true);
+
+  ASSERT public.has_permission(v_est_a, 'appointments.read') = true,
+    'Receptionist must use the explicitly granted appointments.read';
+  ASSERT public.has_permission(v_est_a, 'appointments.write') = false,
+    'Receptionist must not inherit appointments.write';
+  ASSERT (SELECT count(*) FROM public.list_appointments(v_est_a)) = 4,
+    'Front desk with appointments.read must see every booking of the tenant';
+
+  BEGIN
+    PERFORM public.cancel_appointment(v_appointment_d.id, 'Sem permissao');
+    RAISE EXCEPTION 'A read-only receptionist must not cancel bookings';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM NOT LIKE 'Sem permissao para gerenciar agendamentos%' THEN
+      RAISE EXCEPTION 'Unexpected receptionist cancel error: %', SQLERRM;
+    END IF;
+  END;
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.set_establishment_member_permissions(
+    v_member_manager, ARRAY['appointments.read', 'appointments.write', 'clients.read']
+  );
+
+  PERFORM set_config('request.jwt.claim.sub', v_manager_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"33333333-3333-3333-3333-333333333333","role":"authenticated","aud":"authenticated","email":"manager-a@agenda.flow.test"}', true);
+
+  ASSERT public.has_permission(v_est_a, 'appointments.write') = true,
+    'Receptionist must manage bookings only after an explicit write grant';
+  ASSERT public.has_permission(v_est_a, 'finances.delete') = false,
+    'Receptionist must not receive administrative permissions implicitly';
+
+  PERFORM set_config('request.jwt.claim.sub', v_owner_a::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+  PERFORM public.set_establishment_member_permissions(
+    v_member_manager, ARRAY['appointments.read', 'clients.read']
+  );
+  PERFORM public.update_establishment_member_role(v_member_manager, 'manager');
+
+  PERFORM public.set_establishment_member_permissions(
+    v_member_prof, ARRAY['appointments.read', 'clients.read']
+  );
+
+  PERFORM set_config('role', 'none', true);
+
+  RAISE NOTICE 'Appointment assertions passed.';
+END $$;
+
+--------------------------------------------------------------------------------
+-- 4.1 Habilitacao automatica: recepcionista NAO vira profissional
+--------------------------------------------------------------------------------
+SET LOCAL ROLE authenticated;
+
+DO $$
+DECLARE
+  v_est_a uuid;
+  v_token text;
+  v_legacy_user2 uuid := '99999999-9999-9999-9999-999999999999';
+  v_member_id uuid;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"11111111-1111-1111-1111-111111111111","role":"authenticated","aud":"authenticated","email":"owner-a@agenda.flow.test"}', true);
+
+  SELECT id INTO v_est_a FROM public.establishments WHERE slug = 'barbearia-alpha';
+
+  -- O convite antigo de legacy-user-2 permaneceu pendente no teste de identidade.
+  PERFORM public.cancel_establishment_invitation(
+    (SELECT invitation.id
+     FROM public.establishment_invitations invitation
+     WHERE invitation.establishment_id = v_est_a
+       AND invitation.email = 'legacy-user-2@agenda.flow.test'
+       AND invitation.accepted_at IS NULL
+       AND invitation.cancelled_at IS NULL)
+  );
+
+  v_token := public.create_establishment_invitation(
+    v_est_a,
+    'legacy-user-2@agenda.flow.test',
+    NULL,
+    'receptionist',
+    '{}',
+    '7 days'::interval
+  );
+
+  PERFORM set_config('request.jwt.claim.sub', v_legacy_user2::text, true);
+  PERFORM set_config('request.jwt.claims',
+    '{"sub":"99999999-9999-9999-9999-999999999999","role":"authenticated","aud":"authenticated","email":"legacy-user-2@agenda.flow.test"}', true);
+
+  v_member_id := public.accept_establishment_invitation(v_token);
+
+  ASSERT (SELECT role FROM public.establishment_members WHERE id = v_member_id) = 'receptionist',
+    'The receptionist membership must keep the invited role';
+
+  ASSERT NOT EXISTS (
+    SELECT 1 FROM public.establishment_professionals WHERE member_id = v_member_id
+  ), 'Accepting a receptionist invitation must NOT enable a professional automatically';
+
+  PERFORM set_config('role', 'none', true);
+
+  RAISE NOTICE 'Automatic professional assertions passed.';
+END $$;
 
 --------------------------------------------------------------------------------
 -- 5. Cleanup of the probe role grants

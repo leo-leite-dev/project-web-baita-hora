@@ -3,15 +3,23 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { TeamIcon } from '../dashboard/icons'
 import { TEAM_ROLE_LABELS, type TeamMember } from '../../lib/team'
 import {
+  AVAILABILITY_STATUS_LABELS,
+  findActiveSchedule,
+  listInProgressProfessionalIds,
+  resolveProfessionalAvailability,
+  type AvailabilityStatus,
+} from '../../lib/availability'
+import type { EstablishmentProfessional } from '../../lib/professionals'
+import {
   correctAttendanceRecord,
   fetchEstablishmentClock,
+  isCheckInOffSchedule,
   listAttendanceExceptions,
   listAttendanceRecords,
   listEstablishmentSchedules,
   recordCheckIn,
   recordCheckOut,
   recordAttendanceException,
-  resolvePresenceStatus,
   saveMemberSchedule,
   scheduleSummary,
   type AttendanceException,
@@ -29,6 +37,7 @@ interface SchedulesPresenceTabProps {
   establishmentName: string | null
   isOwner: boolean
   members: TeamMember[]
+  professionals: EstablishmentProfessional[]
   currentUserId: string | null
 }
 
@@ -36,11 +45,8 @@ interface MemberPresence {
   member: TeamMember
   schedules: WorkSchedule[]
   attendance: AttendanceRecord | null
-  status: {
-    key: string
-    label: string
-    offScheduleCheckIn: boolean
-  }
+  status: AvailabilityStatus
+  offScheduleCheckIn: boolean
   lastCheckIn: string | null
   lastCheckOut: string | null
 }
@@ -72,6 +78,7 @@ export function SchedulesPresenceTab({
   establishmentName,
   isOwner,
   members,
+  professionals,
   currentUserId,
 }: SchedulesPresenceTabProps) {
   const [isLoading, setIsLoading] = useState(true)
@@ -80,6 +87,9 @@ export function SchedulesPresenceTab({
   const [records, setRecords] = useState<AttendanceRecord[]>([])
   const [exceptions, setExceptions] = useState<AttendanceException[]>([])
   const [clock, setClock] = useState<EstablishmentClock | null>(null)
+  const [inProgressProfessionalIds, setInProgressProfessionalIds] = useState<Set<string>>(
+    new Set(),
+  )
 
   const [isCheckInBusy, setCheckInBusy] = useState(false)
   const [isCheckOutBusy, setCheckOutBusy] = useState(false)
@@ -99,13 +109,15 @@ export function SchedulesPresenceTab({
   const [feedback, setFeedback] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
-  const loadTab = useCallback(async () => {
+  const loadTab = useCallback(async (options?: { silent?: boolean }) => {
     if (!establishmentId) {
       setIsLoading(false)
       return
     }
 
-    setIsLoading(true)
+    if (!options?.silent) {
+      setIsLoading(true)
+    }
     setLoadError(null)
 
     try {
@@ -115,16 +127,22 @@ export function SchedulesPresenceTab({
         listAttendanceExceptions(establishmentId, { limit: 120 }),
         fetchEstablishmentClock(establishmentId),
       ])
+      const inProgressIds = await listInProgressProfessionalIds(
+        establishmentId,
+        clockData.now_at,
+      )
 
       setSchedules(scheduleData)
       setRecords(recordData)
       setExceptions(exceptionData)
       setClock(clockData)
+      setInProgressProfessionalIds(inProgressIds)
     } catch {
       setSchedules([])
       setRecords([])
       setExceptions([])
       setClock(null)
+      setInProgressProfessionalIds(new Set())
       setLoadError('Não foi possível carregar as escalas e presença. Tente novamente.')
     } finally {
       setIsLoading(false)
@@ -133,6 +151,12 @@ export function SchedulesPresenceTab({
 
   useEffect(() => {
     void loadTab()
+
+    const interval = window.setInterval(() => {
+      void loadTab({ silent: true })
+    }, 60_000)
+
+    return () => window.clearInterval(interval)
   }, [loadTab])
 
   const schedulesByMember = useMemo(() => {
@@ -158,40 +182,65 @@ export function SchedulesPresenceTab({
 
   const exceptionsByMember = useMemo(() => {
     const map = new Map<string, AttendanceException[]>()
-    const today = clock?.local_date
-    if (!today) return map
     for (const exception of exceptions) {
-      if (exception.start_date <= today && today <= exception.end_date) {
-        const current = map.get(exception.member_id) ?? []
-        current.push(exception)
-        map.set(exception.member_id, current)
-      }
+      const current = map.get(exception.member_id) ?? []
+      current.push(exception)
+      map.set(exception.member_id, current)
     }
     return map
-  }, [exceptions, clock?.local_date])
+  }, [exceptions])
+
+  const professionalByMemberId = useMemo(
+    () => new Map(professionals.map((professional) => [professional.member_id, professional])),
+    [professionals],
+  )
 
   const presenceList = useMemo<MemberPresence[]>(
     () =>
       members.map((member) => {
         const memberSchedules = schedulesByMember.get(member.id) ?? []
+        const memberExceptions = exceptionsByMember.get(member.id) ?? []
         const attendance = recordsByMember.get(member.id) ?? null
-        const offSchedule = resolvePresenceStatus({
-          schedules: memberSchedules,
-          attendance,
-          exceptions: exceptionsByMember.get(member.id) ?? [],
-          clock,
-        })
+        const professional = professionalByMemberId.get(member.id) ?? null
+        const currentSchedule = findActiveSchedule(memberSchedules, clock).schedule
+
+        const status: AvailabilityStatus = professional
+          ? resolveProfessionalAvailability({
+              professional,
+              schedules: memberSchedules,
+              exceptions: memberExceptions,
+              clock,
+              inProgress: inProgressProfessionalIds.has(professional.id),
+            })
+          : {
+              key: member.is_active ? 'not_enabled' : 'inactive',
+              label: member.is_active
+                ? AVAILABILITY_STATUS_LABELS.not_enabled
+                : AVAILABILITY_STATUS_LABELS.inactive,
+              active: false,
+              schedule: null,
+              exceptionType: null,
+            }
 
         return {
           member,
           schedules: memberSchedules,
           attendance,
-          status: offSchedule,
+          status,
+          offScheduleCheckIn: isCheckInOffSchedule(currentSchedule, attendance, clock),
           lastCheckIn: attendance?.check_in_at ?? null,
           lastCheckOut: attendance?.check_out_at ?? null,
         }
       }),
-    [members, schedulesByMember, recordsByMember, exceptionsByMember, clock],
+    [
+      members,
+      schedulesByMember,
+      recordsByMember,
+      exceptionsByMember,
+      clock,
+      professionalByMemberId,
+      inProgressProfessionalIds,
+    ],
   )
 
   const selfMember = members.find((member) => member.user_id === currentUserId) ?? null
@@ -364,8 +413,10 @@ export function SchedulesPresenceTab({
           <div>
             <h2 className="dash-card__title">Meu expediente</h2>
             <p className="dash-card__subtitle">
-              Horário oficial do servidor (fuso {clock?.timezone ?? 'não disponível'}). Um
-              registro de check-in não é prova de localização — é a declaração de quem registra.
+              Horário oficial do servidor (fuso {clock?.timezone ?? 'não disponível'}). O estado
+              ao lado reflete a disponibilidade atual, não a possibilidade de receber reservas
+              futuras. Um registro de check-in não é prova de localização — é a declaração de
+              quem registra.
             </p>
           </div>
         </header>
@@ -380,7 +431,7 @@ export function SchedulesPresenceTab({
             <div className="presence-self__status">
               <span
                 className={
-                  selfPresence.status.key === 'checked_in' || selfPresence.status.key === 'on_break'
+                  selfPresence.status.active
                     ? 'service-item__status service-item__status--active'
                     : 'service-item__status service-item__status--inactive'
                 }
@@ -391,7 +442,7 @@ export function SchedulesPresenceTab({
                 Entrada: {formatStamp(selfPresence.lastCheckIn, clock)} • Saída:{' '}
                 {formatStamp(selfPresence.lastCheckOut, clock)}
               </span>
-              {selfPresence.status.offScheduleCheckIn && (
+              {selfPresence.offScheduleCheckIn && (
                 <span className="presence-self__warning">
                   Entrada fora do expediente previsto — ocorrência em conferência.
                 </span>
@@ -444,6 +495,10 @@ export function SchedulesPresenceTab({
               {establishmentName ?? 'Estabelecimento'} • {presenceList.length} membro(s) • fuso:{' '}
               {clock?.timezone ?? 'não disponível'}
             </p>
+            <p className="dash-card__subtitle">
+              Disponibilidade agora, calculada pela escala, exceções, serviços e atendimento em
+              andamento. Check-in e saída são registros independentes da agenda futura.
+            </p>
           </header>
 
           {isLoading ? (
@@ -470,14 +525,9 @@ export function SchedulesPresenceTab({
                         <span className="service-item__badge">
                           {TEAM_ROLE_LABELS[item.member.role]}
                         </span>
-                        {!item.member.is_active && (
-                          <span className="service-item__status service-item__status--inactive">
-                            Vínculo inativo
-                          </span>
-                        )}
                         <span
                           className={`service-item__status ${
-                            item.status.key === 'checked_in' || item.status.key === 'on_break'
+                            item.status.active
                               ? 'service-item__status--active'
                               : 'service-item__status--inactive'
                           }`}
@@ -494,7 +544,7 @@ export function SchedulesPresenceTab({
                           Entrada: {formatStamp(item.lastCheckIn, clock)} • Saída:{' '}
                           {formatStamp(item.lastCheckOut, clock)}
                         </span>
-                        {item.status.offScheduleCheckIn && (
+                        {item.offScheduleCheckIn && (
                           <span className="service-item__meta-item">
                             Entrada fora do expediente previsto
                           </span>

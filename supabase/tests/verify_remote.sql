@@ -135,6 +135,58 @@ BEGIN
 END $$;
 
 --------------------------------------------------------------------------------
+-- 1.3 Integridade dos agendamentos (migration 00012)
+--------------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_no_overlap integer;
+  v_phone_unique integer;
+  v_restricts integer;
+BEGIN
+  SELECT count(*) INTO v_no_overlap
+  FROM pg_constraint c
+  JOIN pg_class t ON t.oid = c.conrelid
+  JOIN pg_namespace n ON n.oid = t.relnamespace
+  WHERE c.contype = 'x'
+    AND n.nspname = 'public'
+    AND t.relname = 'appointments'
+    AND c.conname = 'appointments_no_overlap'
+    AND pg_get_constraintdef(c.oid) ILIKE '%tstzrange%'
+    AND pg_get_constraintdef(c.oid) ILIKE '%status%';
+
+  IF v_no_overlap <> 1 THEN
+    RAISE EXCEPTION 'FALHA: constraint de exclusao temporal appointments_no_overlap ausente ou invalida.';
+  END IF;
+
+  SELECT count(*) INTO v_phone_unique
+  FROM pg_indexes
+  WHERE schemaname = 'public'
+    AND tablename = 'clients'
+    AND indexname = 'uq_clients_establishment_phone'
+    AND indexdef ILIKE '%unique%';
+
+  IF v_phone_unique <> 1 THEN
+    RAISE EXCEPTION 'FALHA: indice unico de telefone por estabelecimento ausente.';
+  END IF;
+
+  SELECT count(*) INTO v_restricts
+  FROM pg_constraint c
+  WHERE c.contype = 'f'
+    AND c.conname IN (
+      'appointments_client_establishment_fkey',
+      'appointments_service_establishment_fkey',
+      'appointments_professional_establishment_fkey'
+    )
+    AND c.confdeltype = 'r';
+
+  IF v_restricts <> 3 THEN
+    RAISE EXCEPTION 'FALHA: esperadas 3 FKs RESTRICT em appointments, encontradas %.', v_restricts;
+  END IF;
+
+  RAISE NOTICE 'OK: agendamentos protegidos por exclusao temporal, telefone unico e FKs RESTRICT.';
+END $$;
+
+--------------------------------------------------------------------------------
 -- 2. Trigger de criação automática de perfis
 --------------------------------------------------------------------------------
 DO $$
@@ -428,7 +480,9 @@ DECLARE
     'public.establishment_schedules',
     'public.attendance_records',
     'public.attendance_exceptions',
-    'public.attendance_corrections'
+    'public.attendance_corrections',
+    'public.clients',
+    'public.appointments'
   ];
   v_privilege text;
   v_privileges text[] := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
@@ -792,7 +846,17 @@ BEGIN
       'record_attendance_check_in',
       'record_attendance_check_out',
       'record_attendance_exception',
-      'correct_attendance_record'
+      'correct_attendance_record',
+      'create_client',
+      'update_client',
+      'list_booking_services',
+      'list_service_professionals',
+      'list_available_slots',
+      'list_available_professionals',
+      'create_appointment',
+      'cancel_appointment',
+      'reschedule_appointment',
+      'list_appointments'
     )
     AND (
       has_function_privilege('anon', p.oid, 'EXECUTE')
@@ -858,7 +922,9 @@ BEGIN
         'establishment_schedules',
         'attendance_records',
         'attendance_exceptions',
-        'attendance_corrections'
+        'attendance_corrections',
+        'clients',
+        'appointments'
       )
       AND NOT c.relrowsecurity
   LOOP
@@ -888,7 +954,9 @@ BEGIN
         'establishment_schedules',
         'attendance_records',
         'attendance_exceptions',
-        'attendance_corrections'
+        'attendance_corrections',
+        'clients',
+        'appointments'
       )
   LOOP
     RAISE NOTICE 'AVISO: tabela publica fora do escopo do projeto sem RLS: %', r.relname;
@@ -927,4 +995,6 @@ SELECT
   (SELECT count(*) FROM auth.users) AS auth_users,
   (SELECT count(*) FROM public.profiles) AS profiles,
   (SELECT count(*) FROM public.establishments) AS establishments,
-  (SELECT count(*) FROM public.establishment_members) AS memberships;
+  (SELECT count(*) FROM public.establishment_members) AS memberships,
+  (SELECT count(*) FROM public.clients) AS clients,
+  (SELECT count(*) FROM public.appointments) AS appointments;

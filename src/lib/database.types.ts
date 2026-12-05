@@ -605,6 +605,159 @@ export interface Database {
           },
         ]
       }
+      clients: {
+        Row: {
+          id: string
+          establishment_id: string
+          full_name: string
+          phone: string
+          phone_normalized: string
+          whatsapp: boolean
+          notes: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          establishment_id: string
+          full_name: string
+          phone: string
+          whatsapp?: boolean
+          notes?: string | null
+          created_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          establishment_id?: string
+          full_name?: string
+          phone?: string
+          whatsapp?: boolean
+          notes?: string | null
+          created_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'clients_establishment_id_fkey'
+            columns: ['establishment_id']
+            referencedRelation: 'establishments'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'clients_created_by_fkey'
+            columns: ['created_by']
+            referencedRelation: 'profiles'
+            referencedColumns: ['id']
+          },
+        ]
+      }
+      appointments: {
+        Row: {
+          id: string
+          establishment_id: string
+          client_id: string
+          service_id: string
+          professional_id: string
+          starts_at: string
+          ends_at: string
+          status: 'scheduled' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+          origin: 'panel' | 'whatsapp' | 'api'
+          service_name: string
+          duration_minutes: number
+          price_cents: number
+          notes: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          establishment_id: string
+          client_id: string
+          service_id: string
+          professional_id: string
+          starts_at: string
+          ends_at: string
+          status?: 'scheduled' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+          origin?: 'panel' | 'whatsapp' | 'api'
+          service_name: string
+          duration_minutes: number
+          price_cents: number
+          notes?: string | null
+          cancellation_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          created_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          establishment_id?: string
+          client_id?: string
+          service_id?: string
+          professional_id?: string
+          starts_at?: string
+          ends_at?: string
+          status?: 'scheduled' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+          origin?: 'panel' | 'whatsapp' | 'api'
+          service_name?: string
+          duration_minutes?: number
+          price_cents?: number
+          notes?: string | null
+          cancellation_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          created_by?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'appointments_establishment_id_fkey'
+            columns: ['establishment_id']
+            referencedRelation: 'establishments'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'appointments_client_establishment_fkey'
+            columns: ['client_id', 'establishment_id']
+            referencedRelation: 'clients'
+            referencedColumns: ['id', 'establishment_id']
+          },
+          {
+            foreignKeyName: 'appointments_service_establishment_fkey'
+            columns: ['service_id', 'establishment_id']
+            referencedRelation: 'establishment_services'
+            referencedColumns: ['id', 'establishment_id']
+          },
+          {
+            foreignKeyName: 'appointments_professional_establishment_fkey'
+            columns: ['professional_id', 'establishment_id']
+            referencedRelation: 'establishment_professionals'
+            referencedColumns: ['id', 'establishment_id']
+          },
+          {
+            foreignKeyName: 'appointments_cancelled_by_fkey'
+            columns: ['cancelled_by']
+            referencedRelation: 'profiles'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'appointments_created_by_fkey'
+            columns: ['created_by']
+            referencedRelation: 'profiles'
+            referencedColumns: ['id']
+          },
+        ]
+      }
     }
     Views: Record<string, never>
     Functions: {
@@ -861,6 +1014,213 @@ export interface Database {
           p_permission_key: string
         }
         Returns: boolean
+      }
+      create_client: {
+        Args: {
+          p_establishment_id: string
+          p_full_name: string
+          p_phone: string
+          p_whatsapp?: boolean
+          p_notes?: string | null
+        }
+        Returns: {
+          id: string
+          establishment_id: string
+          full_name: string
+          phone: string
+          phone_normalized: string
+          whatsapp: boolean
+          notes: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+      }
+      update_client: {
+        Args: {
+          p_client_id: string
+          p_full_name: string
+          p_phone: string
+          p_whatsapp?: boolean
+          p_notes?: string | null
+        }
+        Returns: {
+          id: string
+          establishment_id: string
+          full_name: string
+          phone: string
+          phone_normalized: string
+          whatsapp: boolean
+          notes: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+      }
+      list_booking_services: {
+        Args: {
+          p_establishment_id: string
+        }
+        Returns: {
+          id: string
+          name: string
+          description: string | null
+          category: string
+          duration_minutes: number
+          price_cents: number
+        }[]
+      }
+      list_service_professionals: {
+        Args: {
+          p_establishment_id: string
+          p_service_id: string
+        }
+        Returns: {
+          professional_id: string
+          member_id: string
+          full_name: string
+        }[]
+      }
+      list_available_slots: {
+        Args: {
+          p_establishment_id: string
+          p_service_id: string
+          p_date: string
+          p_professional_id?: string | null
+          p_step_minutes?: number
+        }
+        Returns: {
+          professional_id: string
+          member_id: string
+          professional_name: string
+          starts_at: string
+          ends_at: string
+        }[]
+      }
+      list_available_professionals: {
+        Args: {
+          p_establishment_id: string
+          p_service_id: string
+          p_starts_at: string
+          p_professional_id?: string | null
+        }
+        Returns: {
+          professional_id: string
+          member_id: string
+          full_name: string
+        }[]
+      }
+      create_appointment: {
+        Args: {
+          p_establishment_id: string
+          p_client_id: string
+          p_service_id: string
+          p_professional_id: string
+          p_starts_at: string
+          p_origin?: string
+          p_notes?: string | null
+        }
+        Returns: {
+          id: string
+          establishment_id: string
+          client_id: string
+          service_id: string
+          professional_id: string
+          starts_at: string
+          ends_at: string
+          status: string
+          origin: string
+          service_name: string
+          duration_minutes: number
+          price_cents: number
+          notes: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+      }
+      cancel_appointment: {
+        Args: {
+          p_appointment_id: string
+          p_reason?: string | null
+        }
+        Returns: {
+          id: string
+          establishment_id: string
+          client_id: string
+          service_id: string
+          professional_id: string
+          starts_at: string
+          ends_at: string
+          status: string
+          origin: string
+          service_name: string
+          duration_minutes: number
+          price_cents: number
+          notes: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+      }
+      reschedule_appointment: {
+        Args: {
+          p_appointment_id: string
+          p_starts_at: string
+          p_professional_id?: string | null
+        }
+        Returns: {
+          id: string
+          establishment_id: string
+          client_id: string
+          service_id: string
+          professional_id: string
+          starts_at: string
+          ends_at: string
+          status: string
+          origin: string
+          service_name: string
+          duration_minutes: number
+          price_cents: number
+          notes: string | null
+          cancellation_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          created_by: string | null
+          created_at: string
+          updated_at: string
+        }
+      }
+      list_appointments: {
+        Args: {
+          p_establishment_id: string
+          p_from?: string | null
+          p_to?: string | null
+          p_professional_id?: string | null
+        }
+        Returns: {
+          id: string
+          client_id: string
+          client_name: string
+          client_phone: string
+          service_id: string
+          service_name: string
+          professional_id: string
+          professional_name: string
+          starts_at: string
+          ends_at: string
+          status: string
+          origin: string
+          duration_minutes: number
+          price_cents: number
+          created_at: string
+        }[]
       }
     }
     Enums: Record<string, never>
