@@ -224,6 +224,12 @@ describe('resolveProfessionalAvailability', () => {
     ).toBe(false)
   })
 
+  it('mantém a escala noturna de hoje inativa na madrugada antes do início', () => {
+    const schedules = [schedule({ start_time: '22:00:00', end_time: '02:00:00' })]
+    const status = resolve({ schedules, clock: clock({ local_time: '01:00' }) })
+    expect(status.key).toBe('outside_hours')
+  })
+
   it('aplica exceção da véspera no turno noturno em continuidade', () => {
     const overnight = schedule({
       weekday: 0,
@@ -233,9 +239,17 @@ describe('resolveProfessionalAvailability', () => {
       break_end: null,
     })
 
+    const schedules = [overnight, { ...overnight, id: 'sch-2', weekday: 1 }]
+    const madrugada = clock({ local_date: '2026-03-02', local_time: '01:00' })
+    expect(findActiveSchedule(schedules, madrugada)).toMatchObject({
+      active: true,
+      schedule: overnight,
+      originDate: '2026-03-01',
+    })
+
     const status = resolve({
-      schedules: [overnight],
-      clock: clock({ local_date: '2026-03-02', local_time: '01:00' }),
+      schedules,
+      clock: madrugada,
       exceptions: [
         exception({ start_date: '2026-03-01', end_date: '2026-03-01' }),
       ],
