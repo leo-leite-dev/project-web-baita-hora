@@ -81,7 +81,7 @@ function isScheduleWindowActive(
   const start = minutesFromTime(row.start_time)
   const end = minutesFromTime(row.end_time)
   if (start === null || end === null) return false
-  return isWithinWindow(nowMinutes, start, end)
+  return nowMinutes >= start && isWithinWindow(nowMinutes, start, end)
 }
 
 function isScheduleBreak(
