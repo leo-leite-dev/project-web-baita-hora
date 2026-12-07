@@ -90,7 +90,7 @@ const FUTURE_METRICS: FutureMetric[] = [
   {
     key: 'today',
     title: 'Agendamentos de hoje',
-    message: 'A agenda estará disponível em breve.',
+    message: 'Consulte os atendimentos do dia no módulo Agenda.',
     icon: CalendarEmptyIcon,
   },
   {

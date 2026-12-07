@@ -38,9 +38,8 @@ export const dashboardNav: DashboardNavItem[] = [
     path: '/dashboard/agenda',
     label: 'Agenda',
     icon: CalendarIcon,
-    implemented: false,
-    description:
-      'Agenda de atendimentos por profissional, com visualização diária, semanal e mensal.',
+    implemented: true,
+    description: 'Visão diária dos atendimentos, com filtro por profissional.',
   },
   {
     path: '/dashboard/servicos',

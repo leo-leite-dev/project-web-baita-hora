@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { AuthProvider } from './contexts/AuthProvider'
 import { ProtectedRoute } from './components/ProtectedRoute'
+import { AgendaPage } from './pages/AgendaPage'
 import { AuthCallbackPage } from './pages/AuthCallbackPage'
 import { AcceptInvitationPage } from './pages/AcceptInvitationPage'
 import { CreateEstablishmentPage } from './pages/CreateEstablishmentPage'
@@ -54,6 +55,14 @@ function App() {
             element={
               <ProtectedRoute>
                 <DashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/dashboard/agenda"
+            element={
+              <ProtectedRoute>
+                <AgendaPage />
               </ProtectedRoute>
             }
           />

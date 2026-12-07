@@ -93,6 +93,7 @@ function renderDashboard(value: AuthContextValue) {
           <Route path="/dashboard/agenda" element={<DashboardModulePage />} />
           <Route path="/dashboard/servicos" element={<DashboardModulePage />} />
           <Route path="/dashboard/equipe" element={<DashboardModulePage />} />
+          <Route path="/dashboard/clientes" element={<DashboardModulePage />} />
           <Route path="/dashboard/configuracoes" element={<DashboardModulePage />} />
           <Route path="/welcome" element={<div>WELCOME</div>} />
           <Route path="/select-establishment" element={<div>SELECT</div>} />
@@ -186,7 +187,7 @@ describe('DashboardPage (visão geral)', () => {
     renderDashboard(baseValue())
 
     expect(await screen.findByText(/Agendamentos de hoje/i)).toBeInTheDocument()
-    expect(screen.getByText(/A agenda estará disponível em breve/i)).toBeInTheDocument()
+    expect(screen.getByText(/Consulte os atendimentos do dia no módulo Agenda/i)).toBeInTheDocument()
     expect(screen.getByText(/Faturamento/i)).toBeInTheDocument()
     expect(screen.getByText(/O acompanhamento financeiro estará disponível em breve/i)).toBeInTheDocument()
   })
@@ -198,8 +199,8 @@ describe('DashboardPage (visão geral)', () => {
     expect(screen.getByRole('heading', { name: 'Equipe' })).toBeInTheDocument()
     expect(screen.getByText(/Este módulo faz parte das próximas etapas/i)).toBeInTheDocument()
 
-    fireEvent.click(screen.getAllByRole('link', { name: /Agenda/i })[0])
-    expect(screen.getByRole('heading', { name: 'Agenda' })).toBeInTheDocument()
+    fireEvent.click(screen.getAllByRole('link', { name: /Clientes/i })[0])
+    expect(screen.getByRole('heading', { name: 'Clientes' })).toBeInTheDocument()
   })
 
   it('redireciona para /welcome quando o usuário não tem estabelecimentos', () => {
