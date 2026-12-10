@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { CloseIcon } from '../dashboard/icons'
+import { agendaErrorMessage } from '../../lib/agendaErrors'
 import {
   formatAgendaDate,
   formatAppointmentTime,
@@ -102,12 +103,8 @@ export function RescheduleAppointmentModal({
       .catch((slotsFailure) => {
         if (!isMounted) return
         setSlots([])
-        const message =
-          slotsFailure instanceof Error ? slotsFailure.message : ''
         setSlotsError(
-          /servico indisponivel/i.test(message)
-            ? 'O serviço deste atendimento está inativo; reative o serviço para ver horários livres.'
-            : 'Não foi possível carregar os horários livres. Tente novamente.',
+          agendaErrorMessage(slotsFailure, 'Não foi possível carregar os horários livres. Tente novamente.'),
         )
       })
       .finally(() => {
@@ -167,11 +164,7 @@ export function RescheduleAppointmentModal({
       )
       onRescheduled('Atendimento reagendado.')
     } catch (rescheduleError) {
-      setError(
-        rescheduleError instanceof Error && rescheduleError.message
-          ? rescheduleError.message
-          : 'Não foi possível reagendar o atendimento. Tente novamente.',
-      )
+      setError(agendaErrorMessage(rescheduleError, 'Não foi possível reagendar o atendimento. Tente novamente.'))
     } finally {
       setIsSaving(false)
     }

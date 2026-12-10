@@ -20,8 +20,10 @@ interface DashboardLayoutProps {
  * obrigado a criar um estabelecimento.
  */
 export function DashboardLayout({ children }: DashboardLayoutProps) {
-  const { user, establishments, currentEstablishment, isLoadingEstablishments, isLoading, signOut } =
-    useAuth()
+  const {
+    user, establishments, currentEstablishment, isLoadingEstablishments,
+    establishmentsLoadFailed, refreshEstablishments, isLoading, signOut,
+  } = useAuth()
   const {
     hasPendingInvitation,
     pendingInvitationPath,
@@ -45,6 +47,19 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
     hasPendingInvitation,
     pendingInvitationPath,
   })
+
+  if (user && establishmentsLoadFailed && !isLoading && establishments.length === 0) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <p role="alert">Não foi possível consultar seus estabelecimentos.</p>
+          <button type="button" className="button button--primary" onClick={() => void refreshEstablishments()}>
+            Tentar novamente
+          </button>
+        </section>
+      </main>
+    )
+  }
 
   if (decision.kind === 'loading') {
     return (

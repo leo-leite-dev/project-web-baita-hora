@@ -40,7 +40,7 @@ A migration 00012 define clientes, reservas, horários livres, cancelamento e re
 
 ## Etapa 5/8 — Agenda web e atendimento manual
 
-**Estado:** próxima etapa funcional. A rota Agenda ainda usa o componente de módulo em breve; a fundação no banco não equivale a um calendário entregue.
+**Estado:** ciclo mínimo entregue e aprovado em QA local. A Agenda mantém o estabelecimento e a rota após recarregar; disponibilidade, reagendamento, cancelamento e histórico foram verificados com dados descartáveis.
 
 Construir primeiro uma visão diária com filtro por profissional e ciclo criar → listar → reagendar/cancelar; conectar cliente fictício e horários às funções reais da agenda, sem expor contatos.
 

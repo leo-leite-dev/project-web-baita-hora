@@ -13,7 +13,7 @@ const appointmentsMock = vi.hoisted(() => ({
 }))
 
 const clientsMock = vi.hoisted(() => ({
-  listEstablishmentClients: vi.fn(),
+  listAppointmentClientOptions: vi.fn(),
   createEstablishmentClient: vi.fn(),
   updateEstablishmentClient: vi.fn(),
 }))
@@ -28,7 +28,7 @@ vi.mock('../../../lib/appointments', async (importOriginal) => ({
 
 vi.mock('../../../lib/clients', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  listEstablishmentClients: clientsMock.listEstablishmentClients,
+  listAppointmentClientOptions: clientsMock.listAppointmentClientOptions,
   createEstablishmentClient: clientsMock.createEstablishmentClient,
   updateEstablishmentClient: clientsMock.updateEstablishmentClient,
 }))
@@ -116,7 +116,7 @@ async function selectClientAndService() {
 describe('NewAppointmentModal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    clientsMock.listEstablishmentClients.mockResolvedValue([clientFixture()])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([clientFixture()])
     clientsMock.updateEstablishmentClient.mockResolvedValue(clientFixture())
     appointmentsMock.listBookingServices.mockResolvedValue([serviceFixture()])
     appointmentsMock.listServiceProfessionals.mockResolvedValue([professionalFixture()])
@@ -147,7 +147,7 @@ describe('NewAppointmentModal', () => {
   })
 
   it('cadastra um cliente fictício e usa o id retornado', async () => {
-    clientsMock.listEstablishmentClients.mockResolvedValue([])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([])
     clientsMock.createEstablishmentClient.mockResolvedValue(
       clientFixture({ id: 'client-new', full_name: 'João Lima' }),
     )
@@ -179,7 +179,7 @@ describe('NewAppointmentModal', () => {
   })
 
   it('não duplica o cliente novo quando a criação do atendimento é repetida', async () => {
-    clientsMock.listEstablishmentClients.mockResolvedValue([])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([])
     clientsMock.createEstablishmentClient.mockResolvedValue(
       clientFixture({
         id: 'client-new',
@@ -203,7 +203,7 @@ describe('NewAppointmentModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: /09:00/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Criar atendimento' }))
 
-    expect(await screen.findByText(/Horario indisponivel/i)).toBeInTheDocument()
+    expect(await screen.findByText(/escolha outro horário/i)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Criar atendimento' }))
 
@@ -214,7 +214,7 @@ describe('NewAppointmentModal', () => {
   })
 
   it('atualiza o cliente salvo quando os dados mudam antes da nova tentativa', async () => {
-    clientsMock.listEstablishmentClients.mockResolvedValue([])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([])
     clientsMock.createEstablishmentClient.mockResolvedValue(
       clientFixture({ id: 'client-new', full_name: 'João Lima', phone: '11988887777' }),
     )
@@ -236,7 +236,7 @@ describe('NewAppointmentModal', () => {
     fireEvent.click(await screen.findByRole('button', { name: /09:00/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Criar atendimento' }))
 
-    expect(await screen.findByText(/Horario indisponivel/i)).toBeInTheDocument()
+    expect(await screen.findByText(/escolha outro horário/i)).toBeInTheDocument()
     expect(await screen.findByText(/Cliente já salvo/i)).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText(/Nome do cliente/), {
@@ -276,9 +276,10 @@ describe('NewAppointmentModal', () => {
   })
 
   it('mostra o erro do banco quando a criação falha', async () => {
-    appointmentsMock.createAppointment.mockRejectedValue(
-      new Error('Horario indisponivel para o profissional selecionado'),
-    )
+    appointmentsMock.createAppointment.mockRejectedValue({
+      message: 'Horario indisponivel para o profissional selecionado',
+      details: 'Detalhe interno fictício',
+    })
 
     renderModal()
 
@@ -287,8 +288,9 @@ describe('NewAppointmentModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Criar atendimento' }))
 
     expect(
-      await screen.findByText('Horario indisponivel para o profissional selecionado'),
+      await screen.findByText(/escolha outro horário/i),
     ).toBeInTheDocument()
+    expect(screen.queryByText('Detalhe interno fictício')).not.toBeInTheDocument()
   })
 
   it('mostra estado vazio quando não há horários livres', async () => {

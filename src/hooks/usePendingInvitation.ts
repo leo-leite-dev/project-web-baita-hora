@@ -23,7 +23,7 @@ interface PendingInvitationState {
  * autorização do aceite é validada pelo banco.
  */
 export function usePendingInvitation(): PendingInvitationState {
-  const { user, isAuthenticated, isLoadingEstablishments, establishments } = useAuth()
+  const { user, isAuthenticated, isLoadingEstablishments, establishmentsLoadFailed, establishments } = useAuth()
 
   const [invitations, setInvitations] = useState<PendingInvitation[]>([])
   const [pendingInvitationPath, setPendingInvitationPath] = useState<string | null>(() =>
@@ -34,7 +34,8 @@ export function usePendingInvitation(): PendingInvitationState {
   // A consulta de convites pendentes só é necessária quando o usuário ainda
   // não tem vínculo — é o único cenário em que a decisão de onboarding muda.
   const shouldQuery =
-    isAuthenticated && Boolean(user) && !isLoadingEstablishments && establishments.length === 0
+    isAuthenticated && Boolean(user) && !isLoadingEstablishments &&
+    !establishmentsLoadFailed && establishments.length === 0
 
   const refreshPath = useCallback(() => {
     setPendingInvitationPath(readPendingInvitationPath())

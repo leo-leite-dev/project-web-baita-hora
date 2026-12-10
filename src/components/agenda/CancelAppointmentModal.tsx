@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { CloseIcon } from '../dashboard/icons'
+import { agendaErrorMessage } from '../../lib/agendaErrors'
 import {
   cancelAppointment,
   formatAgendaDate,
@@ -53,11 +54,7 @@ export function CancelAppointmentModal({
       await cancelAppointment(appointment.id, reason)
       onCancelled('Atendimento cancelado.')
     } catch (cancelError) {
-      setError(
-        cancelError instanceof Error && cancelError.message
-          ? cancelError.message
-          : 'Não foi possível cancelar o atendimento. Tente novamente.',
-      )
+      setError(agendaErrorMessage(cancelError, 'Não foi possível cancelar o atendimento. Tente novamente.'))
     } finally {
       setIsSaving(false)
     }

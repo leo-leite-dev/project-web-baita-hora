@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { CloseIcon } from '../dashboard/icons'
+import { agendaErrorMessage } from '../../lib/agendaErrors'
 import {
   createAppointment,
   formatAppointmentTime,
@@ -15,8 +16,9 @@ import {
 } from '../../lib/appointments'
 import {
   createEstablishmentClient,
-  listEstablishmentClients,
+  listAppointmentClientOptions,
   updateEstablishmentClient,
+  type AppointmentClientOption,
   type EstablishmentClient,
 } from '../../lib/clients'
 import { formatBRL } from '../../lib/services'
@@ -50,7 +52,7 @@ export function NewAppointmentModal({
   onCreated,
 }: NewAppointmentModalProps) {
   const [clientMode, setClientMode] = useState<ClientMode>('existing')
-  const [clients, setClients] = useState<EstablishmentClient[] | null>(null)
+  const [clients, setClients] = useState<AppointmentClientOption[] | null>(null)
   const [clientsError, setClientsError] = useState<string | null>(null)
   const [selectedClientId, setSelectedClientId] = useState('')
 
@@ -94,7 +96,7 @@ export function NewAppointmentModal({
     setClients(null)
     setClientsError(null)
 
-    void listEstablishmentClients(establishmentId)
+    void listAppointmentClientOptions(establishmentId)
       .then((data) => {
         if (!isMounted) return
         setClients(data)
@@ -293,11 +295,7 @@ export function NewAppointmentModal({
 
       onCreated('Atendimento criado com sucesso.')
     } catch (error) {
-      setFormError(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Não foi possível criar o atendimento. Tente novamente.',
-      )
+      setFormError(agendaErrorMessage(error, 'Não foi possível criar o atendimento. Tente novamente.'))
     } finally {
       setIsSaving(false)
     }

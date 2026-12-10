@@ -92,16 +92,16 @@ describe('CancelAppointmentModal', () => {
   })
 
   it('mostra o erro do banco e mantém o modal aberto', async () => {
-    appointmentsMock.cancelAppointment.mockRejectedValue(
-      new Error('Somente agendamentos ativos podem ser cancelados'),
-    )
+    appointmentsMock.cancelAppointment.mockRejectedValue({
+      message: 'Somente agendamentos ativos podem ser cancelados',
+    })
 
     const { onCancelled } = renderModal()
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cancelamento' }))
 
     expect(
-      await screen.findByText('Somente agendamentos ativos podem ser cancelados'),
+      await screen.findByText('Somente agendamentos ativos podem ser cancelados.'),
     ).toBeInTheDocument()
     expect(onCancelled).not.toHaveBeenCalled()
   })
@@ -112,5 +112,15 @@ describe('CancelAppointmentModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Voltar' }))
 
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('não exibe detalhes de falhas inesperadas', async () => {
+    appointmentsMock.cancelAppointment.mockRejectedValue(new Error('Detalhe interno fictício'))
+    const { onCancelled } = renderModal()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar cancelamento' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Não foi possível cancelar')
+    expect(screen.queryByText('Detalhe interno fictício')).not.toBeInTheDocument()
+    expect(onCancelled).not.toHaveBeenCalled()
   })
 })

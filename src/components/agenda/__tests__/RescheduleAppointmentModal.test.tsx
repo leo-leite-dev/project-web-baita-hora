@@ -184,20 +184,20 @@ describe('RescheduleAppointmentModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar reagendamento' }))
 
     expect(
-      await screen.findByText('Horario indisponivel para o profissional selecionado'),
+      await screen.findByText(/escolha outro horário/i),
     ).toBeInTheDocument()
     expect(onRescheduled).not.toHaveBeenCalled()
   })
 
   it('explica quando o serviço do atendimento está inativo', async () => {
-    appointmentsMock.listAvailableSlots.mockRejectedValue(
-      new Error('Servico indisponivel para este estabelecimento'),
-    )
+    appointmentsMock.listAvailableSlots.mockRejectedValue({
+      message: 'Servico indisponivel para este estabelecimento',
+    })
 
     renderModal()
 
     expect(
-      await screen.findByText(/serviço deste atendimento está inativo/i),
+      await screen.findByText(/serviço está indisponível/i),
     ).toBeInTheDocument()
   })
 

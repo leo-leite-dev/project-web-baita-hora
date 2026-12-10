@@ -43,11 +43,11 @@ Auditoria em 05/12/2026 no checkout do card ativo. Cada caixa marcada correspond
 ## Etapa 5/8 — Agenda web e atendimento manual
 
 **Objetivo:** realizar o ciclo completo no painel, sem depender do WhatsApp.
-**Status:** pendente; o módulo Agenda ainda exibe tela de futuro.
+**Status:** concluída em QA local com navegador e banco descartável.
 
-- [ ] Implementar visão diária, filtros e listagem por profissional, incluindo estados vazios e erros.
-- [ ] Integrar o cadastro/seleção de cliente fictício e as operações de criar, reagendar e cancelar às funções do banco.
-- [ ] Testar no navegador com dois papéis, horário já ocupado e recarga de página, verificando histórico e isolamento.
+- [x] Implementar visão diária, filtros e listagem por profissional, incluindo estados vazios e erros.
+- [x] Integrar o cadastro/seleção de cliente fictício e as operações de criar, reagendar e cancelar às funções do banco.
+- [x] Testar no navegador com dois papéis, horário já ocupado e recarga de página, verificando histórico e isolamento.
 
 ## Etapa 6/8 — WhatsApp: idempotência e confirmação
 

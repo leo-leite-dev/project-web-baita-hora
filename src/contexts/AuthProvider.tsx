@@ -28,8 +28,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   const [establishments, setEstablishments] = useState<UserEstablishment[]>([])
   const [currentEstablishment, setCurrentEstablishment] = useState<UserEstablishment | null>(null)
-  const [isLoadingEstablishments, setIsLoadingEstablishments] = useState(false)
-  const profileEnsuredRef = useRef(false)
+  const [membershipStatus, setMembershipStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const isLoadingEstablishments = membershipStatus === 'loading'
+  const establishmentsLoadFailed = membershipStatus === 'failed'
+  const sessionUserRef = useRef<string | null>(null)
+  const latestLoad = useRef<symbol | null>(null)
+  const profileRequest = useRef<ReturnType<typeof ensureProfileRpc> | null>(null)
   const userId = user?.id ?? null
 
   /**
@@ -41,9 +45,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * proteção adicional da interface.
    */
   const loadEstablishments = useCallback(async (sessionUserId: string) => {
-    setIsLoadingEstablishments(true)
+    if (sessionUserRef.current !== sessionUserId) return
+    const request = Symbol()
+    latestLoad.current = request
+    // A lista vazia ainda não tem significado enquanto o perfil é preparado.
+    setMembershipStatus('loading')
     try {
+      // Eventos simultâneos da mesma sessão aguardam o mesmo provisionamento.
+      profileRequest.current ??= ensureProfileRpc()
+      const profile = profileRequest.current
+      try {
+        await profile
+      } catch {
+        // A falha permite nova tentativa e não impede a leitura de vínculos existentes.
+        if (profileRequest.current === profile) profileRequest.current = null
+      }
+      if (request !== latestLoad.current) return
       const data = await getUserEstablishments(sessionUserId)
+      if (request !== latestLoad.current) return
       const unique = dedupeEstablishmentsById(data)
 
       setEstablishments(unique)
@@ -53,39 +72,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           persistedId: readPersistedEstablishmentId(sessionUserId),
         }),
       )
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao carregar estabelecimentos.')
-    } finally {
-      setIsLoadingEstablishments(false)
-    }
-  }, [])
-
-  /**
-   * Guarantees that the authenticated user has a profile in `public.profiles`.
-   * The database normally creates it (trigger on `auth.users`); this is an
-   * idempotent safety net for accounts created before the trigger existed.
-   */
-  const ensureProfile = useCallback(async () => {
-    if (profileEnsuredRef.current) return
-
-    try {
-      await ensureProfileRpc()
-      profileEnsuredRef.current = true
+      setMembershipStatus('idle')
     } catch {
-      // Not fatal: the database repairs the profile when an establishment is created.
+      if (request !== latestLoad.current) return
+      setMembershipStatus('failed')
+      setError('Falha ao carregar estabelecimentos.')
     }
   }, [])
 
-  const loadUserData = useCallback(
-    async (sessionUserId: string) => {
-      await ensureProfile()
-      await loadEstablishments(sessionUserId)
+  const applySessionUser = useCallback(
+    async (nextUser: AuthContextValue['user']) => {
+      const nextId = nextUser?.id ?? null
+      if (nextId !== sessionUserRef.current) {
+        latestLoad.current = null
+        sessionUserRef.current = nextId
+        profileRequest.current = null
+        setEstablishments([])
+        setCurrentEstablishment(null)
+        setMembershipStatus('idle')
+      }
+      setUser(nextUser)
+      if (nextId) await loadEstablishments(nextId)
     },
-    [ensureProfile, loadEstablishments],
+    [loadEstablishments],
   )
 
   useEffect(() => {
     let isMounted = true
+    let receivedAuthEvent = false
 
     // Subscribe BEFORE reading the session so we never miss an INITIAL_SESSION
     // or SIGNED_IN event. The implicit OAuth flow resolves asynchronously while
@@ -93,42 +107,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // our authoritative source for the post-redirect session.
     const subscription = onAuthStateChange((event, session) => {
       if (!isMounted) return
-
-      if (event === 'SIGNED_OUT' || event === 'USER_DELETED') {
-        setUser(null)
-        setEstablishments([])
-        setCurrentEstablishment(null)
-        setIsLoading(false)
-        profileEnsuredRef.current = false
-        return
-      }
-
-      // INITIAL_SESSION, SIGNED_IN, TOKEN_REFRESHED, etc.
-      setUser(session?.user ?? null)
+      receivedAuthEvent = true
+      const signedOut = event === 'SIGNED_OUT' || event === 'USER_DELETED'
+      void applySessionUser(signedOut ? null : session?.user ?? null)
       setIsLoading(false)
-
-      if (session?.user) {
-        void loadUserData(session.user.id)
-      } else {
-        setEstablishments([])
-        setCurrentEstablishment(null)
-      }
     })
 
     const initializeSession = async () => {
       try {
         const session = await getCurrentSession()
-        if (!isMounted) return
-        setUser(session?.user ?? null)
-        if (session?.user) {
-          await loadUserData(session.user.id)
-        }
+        if (!isMounted || receivedAuthEvent) return
+        await applySessionUser(session?.user ?? null)
       } catch {
         // Do not surface internals; the auth listener / UI will handle state.
-        if (!isMounted) return
+        if (!isMounted || receivedAuthEvent) return
         setError('Falha ao iniciar a sessão. Tente novamente.')
       } finally {
-        if (isMounted) setIsLoading(false)
+        if (isMounted && !receivedAuthEvent) setIsLoading(false)
       }
     }
 
@@ -136,9 +131,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       isMounted = false
+      latestLoad.current = null
       subscription.unsubscribe()
     }
-  }, [loadUserData])
+  }, [applySessionUser])
 
   const handleSignInWithGoogle = useCallback(async (nextPath?: string | null) => {
     setError(null)
@@ -157,27 +153,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsLoading(true)
     try {
       const { user: signedInUser } = await signInWithEmail(email, password)
-      setUser(signedInUser)
-      if (signedInUser) {
-        await loadUserData(signedInUser.id)
-      }
+      await applySessionUser(signedInUser)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao entrar.')
       throw err
     } finally {
       setIsLoading(false)
     }
-  }, [loadUserData])
+  }, [applySessionUser])
 
   const handleSignUpWithEmail = useCallback(async (email: string, password: string, fullName: string) => {
     setError(null)
     setIsLoading(true)
     try {
       const result = await signUpWithEmail(email, password, fullName)
-      setUser(result.user ?? null)
-      if (result.user) {
-        await loadUserData(result.user.id)
-      }
+      await applySessionUser(result.user ?? null)
       return result
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao criar conta.')
@@ -185,7 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsLoading(false)
     }
-  }, [loadUserData])
+  }, [applySessionUser])
 
   const handleSignOut = useCallback(async () => {
     setError(null)
@@ -193,17 +183,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await signOut()
       clearPersistedEstablishmentId(userId)
-      setUser(null)
-      setEstablishments([])
-      setCurrentEstablishment(null)
-      profileEnsuredRef.current = false
+      await applySessionUser(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao sair.')
       throw err
     } finally {
       setIsLoading(false)
     }
-  }, [userId])
+  }, [applySessionUser, userId])
 
   const handleCreateEstablishment = useCallback(
     async (input: {
@@ -271,6 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       establishments,
       currentEstablishment,
       isLoadingEstablishments,
+      establishmentsLoadFailed,
       signInWithGoogle: handleSignInWithGoogle,
       signInWithEmail: handleSignInWithEmail,
       signUpWithEmail: handleSignUpWithEmail,
@@ -287,6 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       establishments,
       currentEstablishment,
       isLoadingEstablishments,
+      establishmentsLoadFailed,
       handleSignInWithGoogle,
       handleSignInWithEmail,
       handleSignUpWithEmail,

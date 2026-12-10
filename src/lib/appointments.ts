@@ -1,13 +1,8 @@
 import { supabase } from './supabase'
 
 /**
- * Etapa 5 da agenda web — leitura diária dos atendimentos.
- *
- * Nesta etapa a agenda é SOMENTE de consulta: a listagem usa a RPC
- * `list_appointments` (migration 00012), que aplica a RLS, o escopo por cargo
- * (frente de loja vê tudo; profissional vê apenas os próprios atendimentos) e
- * a data no fuso do estabelecimento. Criação, reagendamento e cancelamento
- * continuam fora desta tela.
+ * Agenda do painel. As RPCs consultam o dia no fuso do estabelecimento
+ * e validam as operações de criação, reagendamento e cancelamento.
  */
 
 export type AppointmentStatus =
@@ -78,7 +73,7 @@ export async function listAgendaAppointments(
 
   if (error) throw error
 
-  return (data ?? []) as unknown as AgendaAppointment[]
+  return data ?? []
 }
 
 interface SupabaseErrorLike {
@@ -200,7 +195,7 @@ export function formatAppointmentRange(
  * O fluxo usa as RPCs transacionais da migration 00012: o catálogo de
  * serviços agendáveis, os profissionais elegíveis, os horários livres
  * calculados pelo banco (escala, intervalo, ausências e conflitos) e a
- * criação do agendamento. Nada aqui reagenda ou cancela.
+ * criação do agendamento.
  * ------------------------------------------------------------------------ */
 
 export interface BookingService {
@@ -236,7 +231,7 @@ export async function listBookingServices(
 
   if (error) throw error
 
-  return (data ?? []) as unknown as BookingService[]
+  return data ?? []
 }
 
 /** Profissionais habilitados que executam o serviço. */
@@ -251,7 +246,7 @@ export async function listServiceProfessionals(
 
   if (error) throw error
 
-  return (data ?? []) as unknown as ServiceProfessional[]
+  return data ?? []
 }
 
 /** Horários livres do dia, calculados pelo banco no fuso do estabelecimento. */
@@ -268,7 +263,7 @@ export async function listAvailableSlots(
 
   if (error) throw error
 
-  return (data ?? []) as unknown as AvailableSlot[]
+  return data ?? []
 }
 
 export interface CreateAppointmentInput {
@@ -299,7 +294,7 @@ export async function createAppointment(
 
   if (error) throw error
 
-  return data as unknown as { id: string }
+  return data
 }
 
 /** Identificador estável de um horário (profissional + instante). */

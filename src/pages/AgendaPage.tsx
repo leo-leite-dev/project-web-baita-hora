@@ -194,8 +194,7 @@ export function AgendaPage() {
         </p>
         <h1 className="dash-welcome__title">Agenda</h1>
         <p className="dash-welcome__subtitle">
-          Visão diária dos atendimentos, com filtro por profissional. Nesta etapa a agenda é
-          somente de consulta.
+          Consulte os atendimentos do dia, agende um cliente ou altere uma reserva ativa.
         </p>
       </section>
 

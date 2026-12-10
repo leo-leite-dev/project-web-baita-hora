@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import type { Database } from './database.types'
 
 /**
  * Clientes do estabelecimento (migration 00012).
@@ -8,35 +9,31 @@ import { supabase } from './supabase'
  * As escritas são exclusivamente RPCs transacionais.
  */
 
-export interface EstablishmentClient {
-  id: string
-  establishment_id: string
-  full_name: string
-  phone: string
-  phone_normalized: string
-  whatsapp: boolean
-  notes: string | null
-  created_by: string | null
-  created_at: string
-  updated_at: string
-}
+export type EstablishmentClient = Database['public']['Tables']['clients']['Row']
+export type AppointmentClientOption = Pick<EstablishmentClient, 'id' | 'full_name' | 'phone'>
 
 const CLIENT_COLUMNS =
   'id, establishment_id, full_name, phone, phone_normalized, whatsapp, notes, created_by, created_at, updated_at'
 
-/** Lista os clientes visíveis pela RLS no estabelecimento ativo. */
-export async function listEstablishmentClients(
-  establishmentId: string,
-): Promise<EstablishmentClient[]> {
+async function listClientColumns<Columns extends string>(establishmentId: string, columns: Columns) {
   const { data, error } = await supabase
     .from('clients')
-    .select(CLIENT_COLUMNS)
+    .select(columns)
     .eq('establishment_id', establishmentId)
     .order('full_name', { ascending: true })
 
   if (error) throw error
 
-  return (data ?? []) as unknown as EstablishmentClient[]
+  return data ?? []
+}
+
+export function listEstablishmentClients(establishmentId: string): Promise<EstablishmentClient[]> {
+  return listClientColumns(establishmentId, CLIENT_COLUMNS)
+}
+
+/** O seletor distingue homônimos pelo telefone; não precisa das notas do cadastro. */
+export function listAppointmentClientOptions(establishmentId: string): Promise<AppointmentClientOption[]> {
+  return listClientColumns(establishmentId, 'id, full_name, phone')
 }
 
 export interface CreateClientInput {
@@ -64,7 +61,7 @@ export async function createEstablishmentClient(
 
   if (error) throw error
 
-  return data as unknown as EstablishmentClient
+  return data
 }
 
 /**
@@ -86,5 +83,5 @@ export async function updateEstablishmentClient(
 
   if (error) throw error
 
-  return data as unknown as EstablishmentClient
+  return data
 }

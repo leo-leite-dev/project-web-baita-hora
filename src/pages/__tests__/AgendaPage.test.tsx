@@ -20,7 +20,7 @@ const appointmentsMock = vi.hoisted(() => ({
 }))
 
 const clientsMock = vi.hoisted(() => ({
-  listEstablishmentClients: vi.fn(),
+  listAppointmentClientOptions: vi.fn(),
   createEstablishmentClient: vi.fn(),
 }))
 
@@ -45,7 +45,7 @@ vi.mock('../../lib/appointments', async (importOriginal) => ({
 
 vi.mock('../../lib/clients', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  listEstablishmentClients: clientsMock.listEstablishmentClients,
+  listAppointmentClientOptions: clientsMock.listAppointmentClientOptions,
   createEstablishmentClient: clientsMock.createEstablishmentClient,
 }))
 
@@ -228,14 +228,14 @@ describe('AgendaPage', () => {
     appointmentsMock.createAppointment.mockResolvedValue({ id: 'appt-new' })
     appointmentsMock.cancelAppointment.mockResolvedValue(undefined)
     appointmentsMock.rescheduleAppointment.mockResolvedValue(undefined)
-    clientsMock.listEstablishmentClients.mockResolvedValue([])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([])
     clientsMock.createEstablishmentClient.mockResolvedValue(clientFixture())
     professionalsMock.listEstablishmentProfessionals.mockResolvedValue([professionalFixture()])
     schedulesMock.fetchEstablishmentClock.mockResolvedValue(clockFixture())
   })
 
   it('cria um atendimento pelo modal e recarrega a agenda', async () => {
-    clientsMock.listEstablishmentClients.mockResolvedValue([clientFixture()])
+    clientsMock.listAppointmentClientOptions.mockResolvedValue([clientFixture()])
     appointmentsMock.listBookingServices.mockResolvedValue([bookingServiceFixture()])
     appointmentsMock.listServiceProfessionals.mockResolvedValue([serviceProfessionalFixture()])
     appointmentsMock.listAvailableSlots.mockResolvedValue([availableSlotFixture()])
