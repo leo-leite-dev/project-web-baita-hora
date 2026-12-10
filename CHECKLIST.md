@@ -52,15 +52,15 @@ Auditoria em 05/12/2026 no checkout do card ativo. Cada caixa marcada correspond
 ## Etapa 6/8 — WhatsApp: idempotência e confirmação
 
 **Objetivo:** impedir dupla reserva e deixar claro o estado do envio de confirmação.
-**Status:** comprovado em PostgreSQL descartável com sender simulado; não valida a entrada padrão do Worker nem a Meta.
+**Status:** QA local concluído. Contrato de idempotência e confirmação validado em PostgreSQL descartável; entrada opt-in e regressão verificadas no Worker separado, sem integração real.
 
 - [x] Assinatura inválida do webhook recebe 401 e não grava; assinatura válida só confirma após gravar.
 - [x] Dois pedidos simultâneos pelo mesmo horário geram uma reserva e uma confirmação simulada.
 - [x] Reentregar o mesmo identificador após confirmed devolve duplicate, sem segunda reserva nem segunda confirmação.
 - [x] Forçar falha inequívoca depois de reservar deixa a mensagem pendente; recuperar envia só a confirmação.
 - [x] Testar reenvios concorrentes, entrega incerta sem reenvio cego e reentrega adicional sem nova confirmação.
-- [ ] Implementar a ativação controlada do consumidor no Worker separado, desligada por padrão e sem integração real por padrão.
-- [ ] Validar regressão do ponto de entrada configurado em simulação isolada.
+- [x] Implementar a ativação controlada do consumidor no Worker separado, desligada por padrão e sem integração real por padrão.
+- [x] Validar regressão do ponto de entrada configurado em simulação isolada. Ver [registro de QA da etapa 6](docs/qa/agenda-etapa-6.md).
 
 ## Etapa 7/8 — Piloto Meta e Supabase de teste
 

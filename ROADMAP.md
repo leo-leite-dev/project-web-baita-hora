@@ -48,7 +48,7 @@ Construir primeiro uma visão diária com filtro por profissional e ciclo criar 
 
 ## Etapa 6/8 — WhatsApp: idempotência e confirmação
 
-**Estado:** fluxo comprovado em simulação do projeto irmão; não está validado na Meta.
+**Estado:** aceite local do fluxo e da entrada controlada do projeto irmão. A Agenda versiona apenas a integração e o registro do aceite; o Worker não é parte deste repositório. Não houve ativação remota nesta etapa.
 
 O teste local verifica assinatura, reserva única, reentrega, envio de confirmação pendente e tratamento de entrega incerta. O teste injeta o consumidor; a entrada padrão do Worker não cria reserva nem envia confirmação. Separar integração de produção da prova de conceito.
 
