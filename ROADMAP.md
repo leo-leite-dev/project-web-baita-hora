@@ -54,13 +54,13 @@ O teste local verifica assinatura, reserva única, reentrega, envio de confirma�
 
 **Passagem:** manter o contrato e as provas de reserva única; preparar um ponto de entrada explícito, desligado por padrão, sem conexão remota por padrão e sem novo efeito em reentrega.
 
-## Etapa 7/8 — Piloto Meta e Supabase de teste
+## Etapa 7/8 — Piloto Twilio Sandbox e Agenda de teste
 
-**Estado:** piloto local com lista de permissões e desligamento comprovado; piloto externo pendente.
+**Estado:** piloto externo restrito aprovado no Twilio Sandbox, com dados descartáveis e confirmação de saída simulada. O destino anterior foi restaurado e o receptor de teste fechado.
 
-Antes de expor a rota de teste, usar configuração separada, número e remetente fictícios/autorizados, estabelecimento isolado e controles de desligamento. Desafio, webhook e envio real são provas distintas.
+A rota de teste temporária ficou restrita ao participante autorizado e a um estabelecimento isolado. Comprovar o recebimento autenticado não equivale a aprovar envio real.
 
-**Passagem:** após autorização específica, demonstrar o circuito externo controlado, incluindo falha, reentrega, não duplicação e desligamento. Dados reais e número Business próprio ficam fora.
+**Passagem:** proposta e confirmação recebidas pelo Sandbox, reserva única no banco de QA e desligamento verificado. Recuperação e reentrega também foram testadas localmente. Não houve contato com clientes nem publicação de versão de produção.
 
 ## Etapa 8/8 — Aceite e operação
 

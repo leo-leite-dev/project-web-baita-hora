@@ -62,16 +62,16 @@ Auditoria em 05/12/2026 no checkout do card ativo. Cada caixa marcada correspond
 - [x] Implementar a ativação controlada do consumidor no Worker separado, desligada por padrão e sem integração real por padrão.
 - [x] Validar regressão do ponto de entrada configurado em simulação isolada. Ver [registro de QA da etapa 6](docs/qa/agenda-etapa-6.md).
 
-## Etapa 7/8 — Piloto Meta e Supabase de teste
+## Etapa 7/8 — Piloto Twilio Sandbox e Agenda de teste
 
 **Objetivo:** provar o circuito externo com uma conta/número de teste, sem atender clientes.
-**Status:** piloto local comprovado; Meta e Supabase remotos não verificados nesta auditoria.
+**Status:** aprovado no Twilio Sandbox com a Agenda em banco descartável. A rota temporária foi revertida e o ambiente descartado.
 
 - [x] Com um estabelecimento, número e remetente fictícios autorizados, o piloto local gravou uma reserva e enviou uma confirmação simulada.
 - [x] Número, remetente e estabelecimento divergentes foram bloqueados; desligar impediu novos efeitos.
-- [ ] Verificar as autorizações separadas para Meta, Supabase e exposição da rota antes de configurar qualquer serviço externo.
-- [ ] Testar desafio do webhook, evento assinado, envio autorizado, reentrega, recuperação e desligamento em sandbox depois da autorização.
-- [ ] Confirmar a condição do número de teste e do acesso ao banco de teste; não tratar tentativa anterior sem confirmação como integração ativa.
+- [x] Verificar o escopo autorizado para o Twilio Sandbox e a rota HTTPS temporária. Meta, Supabase remoto, produção e clientes ficaram fora.
+- [x] Verificar rejeição sem assinatura e validar eventos assinados no Sandbox. Reentrega, recuperação e desligamento foram comprovados em teste controlado; a confirmação de saída foi simulada.
+- [x] Confirmar o participante de teste e o vínculo ao banco isolado. Dois eventos do piloto produziram uma única reserva, um recibo e uma confirmação simulada. Ver [registro de QA da etapa 7](docs/qa/agenda-etapa-7.md).
 
 ## Etapa 8/8 — Aceite e operação
 
